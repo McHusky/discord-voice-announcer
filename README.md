@@ -21,7 +21,7 @@ The bot listens for voice-state changes, briefly joins the affected channel, pla
 - Female English voice by default: **Microsoft Jenny Neural** (`en-US-JennyNeural`)
 - Sequential announcement queue to handle events across multiple voice channels
 - Optional voice-channel allowlist and leave-announcement toggle
-- Optional `/voiceannouncer-volume` slash command for convenient personal volume/mute setup
+- Global `/voiceannouncer-volume` slash command, discoverable from the bot profile, for personal volume/mute setup (usable only on the configured server)
 - No inbound ports, database or persistent voice connection
 - Unraid Docker template and automated GHCR image builds via GitHub Actions
 
@@ -72,7 +72,7 @@ Go to **Installation** (or **OAuth2 → URL Generator**).
 **Scope**
 
 - `bot`
-- `applications.commands` (slash commands; often included automatically with `bot`)
+- `applications.commands` (required for the slash command and its discovery in the bot profile)
 
 **Bot Permissions**
 
@@ -208,6 +208,14 @@ Use the **`/voiceannouncer-volume`** slash command so that the bot stays visible
 4. Right-click **Discord Voice Announcer** in the voice participant list. Set **User Volume** (for example, **30%**) or choose **Mute**. On mobile, long-press the bot's profile and adjust its volume (set to **0%** if there is no individual mute option).
 5. The bot plays a brief English test sentence about every **20 seconds** so you can hear the result. It disconnects automatically when the setup time expires.
 
+**Bot profile commands:** `/voiceannouncer-volume` is registered **globally** so Discord can list it in the app/bot profile's **Commands** section. Click the bot avatar or name to open its profile. Depending on your Discord client, the command list may appear under **Commands**, **Try My Commands** or **View All Commands**. Command availability is still limited to server channels, and the bot additionally checks `GUILD_ID` before doing anything. Discord controls the exact layout and visibility of profile commands.
+
+**Private command reply (English):**
+
+> I'll join your voice channel for **90 seconds** after any pending announcements have finished. Right-click my name and adjust **User Volume** or select **Mute**. I'll play a short test announcement approximately every 20 seconds so you can check the volume. Your settings only affect what you hear, not other listeners.
+
+All validation, cooldown and busy responses from the command are in English as well.
+
 **This is a personal Discord setting.** Only you hear the changed volume; everyone else continues to hear the announcer at their own chosen level. The bot **cannot implement a true `/mute` or `/volume` command that changes just one listener's audio**: individual playback controls are managed by each Discord client, not by the bot API.
 
 **Limits:** One volume-setup session may run or wait at a time, and a user can start a new session at most once every **120 seconds**. Since Discord allows only one voice connection per bot per server, join/leave announcements from other channels wait during the 90-second setup period; events older than 45 seconds are skipped. If you leave the channel, setup ends early. The bot's join and leave may still trigger Discord's normal notification sounds; changing the bot's volume does not silence those client notification sounds.
@@ -215,8 +223,11 @@ Use the **`/voiceannouncer-volume`** slash command so that the bot stays visible
 ### If the slash command is missing
 
 - Confirm the bot was installed with the `bot` and `applications.commands` scopes. If in doubt, re-authorize the application via the Discord Developer Portal's **Installation** page.
-- Restart the container so the bot can register the guild command. It is registered at startup and should appear shortly thereafter.
-- Verify `GUILD_ID` is the server where you run the command, and refresh the Discord client if necessary.
+- Restart the container. The bot registers a **global** `/voiceannouncer-volume` command and removes the previous server-scoped version at startup; this prevents duplicates in the server.
+- Global commands can take a little while to show in Discord's UI. Refresh/restart the Discord client and check the bot profile again.
+- Verify `GUILD_ID` is the server where you run the command; the bot rejects calls from any other server.
+- Ensure your role has Discord's **Use Application Commands** permission and check any per-command restrictions under **Server Settings → Integrations**.
+- If profile discovery still differs from another bot, note that Discord controls the profile command panel; the bot cannot force the exact same visual layout on all clients.
 
 **Do not use Server Mute:** that is a moderator action affecting everyone, not a personal preference.
 

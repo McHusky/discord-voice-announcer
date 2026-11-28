@@ -41,15 +41,29 @@ class FakeGuild:
 class FakeCommandTree:
     def __init__(self, client):
         self.commands = {}
+        self.guild_commands = {}
+        self.sync_calls = []
+        # Simulate the previously published guild command on Discord.
+        self.remote_guild_commands = {'voiceannouncer-volume'}
 
-    def command(self, *, name, description, guild):
+    def command(self, *, name, description, guild=None):
         def decorate(func):
-            self.commands[name] = (func, guild.id)
+            target = self.commands if guild is None else self.guild_commands
+            target[name] = (func, guild.id if guild is not None else None)
             return func
         return decorate
 
-    async def sync(self, *, guild):
-        return list(self.commands)
+    def clear_commands(self, *, guild):
+        self.guild_commands.clear()
+        self.sync_calls.append(('clear', guild.id))
+
+    async def sync(self, *, guild=None):
+        if guild is None:
+            self.sync_calls.append(('global', None))
+            return list(self.commands)
+        self.sync_calls.append(('guild', guild.id))
+        self.remote_guild_commands = set(self.guild_commands)
+        return list(self.guild_commands)
 
 
 def load_bot_with_fakes():
@@ -65,6 +79,21 @@ def load_bot_with_fakes():
     fake_discord.HTTPException = type('HTTPException', (Exception,), {})
     app_commands = types.ModuleType('discord.app_commands')
     app_commands.CommandTree = FakeCommandTree
+
+    def guild_only():
+        def decorate(func):
+            func.__guild_only__ = True
+            return func
+        return decorate
+
+    def allowed_installs(*, guilds, users):
+        def decorate(func):
+            func.__allowed_installs__ = (guilds, users)
+            return func
+        return decorate
+
+    app_commands.guild_only = guild_only
+    app_commands.allowed_installs = allowed_installs
     fake_discord.app_commands = app_commands
     fake_edge_tts = types.ModuleType('edge_tts')
     fake_dotenv = types.ModuleType('dotenv')
@@ -105,15 +134,34 @@ class VolumeCommandTests(unittest.IsolatedAsyncioTestCase):
         )
         return client, channel, member, interaction, replies
 
-    async def test_guild_command_registered(self):
+    async def test_global_command_visible_in_profile_and_old_guild_command_removed(self):
         client, _, _, _, _ = self.make_client()
         self.assertIn('voiceannouncer-volume', client.tree.commands)
-        self.assertEqual(client.tree.commands['voiceannouncer-volume'][1], 1234)
-        # No token/API needed for our setup-hook registration logic.
+        func, scope = client.tree.commands['voiceannouncer-volume']
+        self.assertIsNone(scope)  # No guild argument: registered globally.
+        self.assertTrue(func.__guild_only__)
+        self.assertEqual(func.__allowed_installs__, (True, False))
+        # The old server-scoped command is still on Discord before sync.
+        self.assertEqual(client.tree.remote_guild_commands, {'voiceannouncer-volume'})
+        with patch.object(client, 'announcement_worker', new_callable=AsyncMock):
+            await client.setup_hook()
+            await asyncio.sleep(0)
+            self.assertEqual(client.tree.sync_calls, [
+                ('global', None), ('clear', 1234), ('guild', 1234),
+            ])
+            self.assertEqual(client.tree.remote_guild_commands, set())
+            await client.close()
+
+    async def test_failed_global_sync_preserves_existing_guild_command(self):
+        client, _, _, _, _ = self.make_client()
+        error = self.bot_module.discord.HTTPException('test failure')
+        client.tree.sync = AsyncMock(side_effect=error)
         with patch.object(client, 'announcement_worker', new_callable=AsyncMock):
             await client.setup_hook()
             await asyncio.sleep(0)
             await client.close()
+        self.assertEqual(client.tree.remote_guild_commands, {'voiceannouncer-volume'})
+        self.assertEqual(client.tree.sync.await_count, 1)
 
     async def test_queues_setup_for_requesters_channel(self):
         client, channel, member, interaction, replies = self.make_client()
@@ -123,7 +171,10 @@ class VolumeCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(item.channel_id, channel.id)
         self.assertIs(item.requester, member)
         self.assertTrue(replies[0][1])
-        self.assertIn('90 Sekunden', replies[0][0])
+        self.assertIn('90 seconds', replies[0][0])
+        self.assertIn('**User Volume**', replies[0][0])
+        self.assertIn('**Mute**', replies[0][0])
+        self.assertIn('only affect what you hear', replies[0][0])
 
     async def test_user_must_be_in_voice_channel(self):
         client, _, member, interaction, replies = self.make_client()
@@ -139,6 +190,36 @@ class VolumeCommandTests(unittest.IsolatedAsyncioTestCase):
         await client.handle_adjust_volume(interaction)
         self.assertEqual(client.pending.qsize(), 1)
         self.assertEqual(len(replies), 2)
+
+    async def test_error_messages_are_in_english(self):
+        client, channel, member, interaction, replies = self.make_client()
+        interaction.guild = FakeGuild(9999)
+        await client.handle_adjust_volume(interaction)
+        self.assertIn('configured Discord server', replies[-1][0])
+        self.assertTrue(replies[-1][1])
+
+        interaction.guild = channel.guild
+        member.voice = None
+        await client.handle_adjust_volume(interaction)
+        self.assertIn('Please join a regular voice channel', replies[-1][0])
+
+        member.voice = types.SimpleNamespace(channel=channel)
+        client.settings = load_settings({
+            'DISCORD_TOKEN': 'dummy', 'GUILD_ID': '1234',
+            'VOICE_CHANNEL_IDS': '444',
+        })
+        await client.handle_adjust_volume(interaction)
+        self.assertIn('not enabled for the announcer', replies[-1][0])
+
+    async def test_cooldown_and_busy_messages_are_in_english(self):
+        client, _, member, interaction, replies = self.make_client()
+        await client.handle_adjust_volume(interaction)
+        await client.handle_adjust_volume(interaction)
+        self.assertIn('seconds', replies[-1][0])
+
+        client.last_volume_setup_by_user.clear()
+        await client.handle_adjust_volume(interaction)
+        self.assertIn('already running or queued', replies[-1][0])
 
     async def test_setup_plays_repeatedly_and_disconnects(self):
         client, channel, member, _, _ = self.make_client()

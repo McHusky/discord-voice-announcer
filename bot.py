@@ -70,13 +70,16 @@ class VoiceAnnouncer(discord.Client):
         self.last_volume_setup_by_user: dict[int, float] = {}
 
         self.tree = app_commands.CommandTree(self)
-        guild = discord.Object(id=self.settings.guild_id)
 
+        # Global registration makes this command discoverable on the bot profile.
+        # Discord still restricts invocation to guilds, and handle_adjust_volume
+        # checks the exact GUILD_ID before performing any action.
         @self.tree.command(
             name="voiceannouncer-volume",
             description="Keep the announcer in your voice channel briefly to adjust its volume.",
-            guild=guild,
         )
+        @app_commands.guild_only()
+        @app_commands.allowed_installs(guilds=True, users=False)
         async def voiceannouncer_volume(interaction: discord.Interaction) -> None:
             await self.handle_adjust_volume(interaction)
 
@@ -84,11 +87,22 @@ class VoiceAnnouncer(discord.Client):
         # Called once, unlike on_ready (may run again after gateway reconnect).
         self.worker_task = asyncio.create_task(self.announcement_worker())
         try:
-            synced = await self.tree.sync(guild=discord.Object(id=self.settings.guild_id))
-            LOG.info("Registered %d guild slash command(s).", len(synced))
+            synced = await self.tree.sync()
+            LOG.info("Registered %d global slash command(s).", len(synced))
         except discord.HTTPException:
-            # Keep normal announcements working if application-command setup fails.
-            LOG.exception("Could not register /voiceannouncer-volume. Check the application's install scopes.")
+            # Do not remove the previous guild command if global sync failed.
+            LOG.exception("Could not register the global /voiceannouncer-volume command. Check app installation scopes.")
+            return
+
+        # Older releases registered /voiceannouncer-volume directly in GUILD_ID.
+        # Remove that old guild-scoped command to prevent duplicates/shadowing.
+        guild = discord.Object(id=self.settings.guild_id)
+        try:
+            self.tree.clear_commands(guild=guild)
+            await self.tree.sync(guild=guild)
+            LOG.info("Removed legacy guild-scoped slash commands from guild ID %s.", self.settings.guild_id)
+        except discord.HTTPException:
+            LOG.exception("Could not remove the old guild-scoped command; the global command is already registered.")
 
     async def on_ready(self) -> None:
         LOG.info("Connected to Discord; configured guild ID: %s", self.settings.guild_id)
@@ -96,36 +110,36 @@ class VoiceAnnouncer(discord.Client):
     async def handle_adjust_volume(self, interaction: discord.Interaction) -> None:
         guild = interaction.guild
         if guild is None or guild.id != self.settings.guild_id:
-            await interaction.response.send_message("Dieser Befehl funktioniert nur auf dem eingerichteten Server.", ephemeral=True)
+            await interaction.response.send_message("This command is only available in the configured Discord server.", ephemeral=True)
             return
 
         member = interaction.user
         if not isinstance(member, discord.Member):
-            await interaction.response.send_message("Ich konnte deine Mitgliedschaft nicht ermitteln.", ephemeral=True)
+            await interaction.response.send_message("I could not verify your server membership.", ephemeral=True)
             return
         member_voice = member.voice
         channel = member_voice.channel if member_voice is not None else None
         if not isinstance(channel, discord.VoiceChannel):
-            await interaction.response.send_message("Bitte betritt zuerst einen normalen Voice-Channel.", ephemeral=True)
+            await interaction.response.send_message("Please join a regular voice channel first.", ephemeral=True)
             return
         if self.settings.channel_ids and channel.id not in self.settings.channel_ids:
-            await interaction.response.send_message("Dieser Voice-Channel ist für den Bot nicht freigegeben.", ephemeral=True)
+            await interaction.response.send_message("This voice channel is not enabled for the announcer.", ephemeral=True)
             return
         if not self.can_speak_in(channel):
-            await interaction.response.send_message("Mir fehlen in diesem Voice-Channel die Rechte zum Verbinden oder Sprechen.", ephemeral=True)
+            await interaction.response.send_message("I need permission to view, join, and speak in this voice channel.", ephemeral=True)
             return
 
         now = time.monotonic()
         last_setup = self.last_volume_setup_by_user.get(member.id)
         if last_setup is not None and now - last_setup < VOLUME_SETUP_COOLDOWN_SECONDS:
             wait = int(VOLUME_SETUP_COOLDOWN_SECONDS - (now - last_setup)) + 1
-            await interaction.response.send_message(f"Du kannst den Befehl in {wait} Sekunden erneut verwenden.", ephemeral=True)
+            await interaction.response.send_message(f"You can use this command again in {wait} seconds.", ephemeral=True)
             return
         if self.volume_setup_pending:
-            await interaction.response.send_message("Es läuft bereits eine Lautstärke-Einstellung. Bitte versuche es danach erneut.", ephemeral=True)
+            await interaction.response.send_message("A volume adjustment session is already running or queued. Please try again afterwards.", ephemeral=True)
             return
         if self.pending.full():
-            await interaction.response.send_message("Der Bot ist gerade ausgelastet. Bitte versuche es erneut.", ephemeral=True)
+            await interaction.response.send_message("The announcer is busy right now. Please try again later.", ephemeral=True)
             return
 
         # No await between checking and setting this flag, so two commands cannot
@@ -134,10 +148,10 @@ class VoiceAnnouncer(discord.Client):
         self.last_volume_setup_by_user[member.id] = now
         self.pending.put_nowait(VolumeSetup(channel.id, member))
         await interaction.response.send_message(
-            "Ich komme nach den bereits wartenden Ansagen für **90 Sekunden** in deinen Voice-Channel. "
-            "Klicke dann mit rechts auf mich und stelle **Benutzerlautstärke** ein oder wähle **Stummschalten**. "
-            "Zur Kontrolle spiele ich etwa alle 20 Sekunden eine kurze Testansage. "
-            "Deine Einstellung betrifft nur dich, nicht die anderen Zuhörer.",
+            "I'll join your voice channel for **90 seconds** after any pending announcements have finished. "
+            "Right-click my name and adjust **User Volume** or select **Mute**. "
+            "I'll play a short test announcement approximately every 20 seconds so you can check the volume. "
+            "Your settings only affect what you hear, not other listeners.",
             ephemeral=True,
         )
 

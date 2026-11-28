@@ -49,6 +49,8 @@ Die normale Docker-Logspeicherung ist aus Datenschutzgruenden deaktiviert (wie b
 
 ## Individuelle Lautstaerke / Stummschalten mit Slash-Command
 
+Der Befehl **`/voiceannouncer-volume`** wird jetzt **global** registriert. Dadurch kann Discord ihn auch im **Bot-Profil unter Commands / Befehle** anzeigen. Er bleibt ausschliesslich auf dem in `GUILD_ID` konfigurierten Server nutzbar. Die alte servergebundene Registrierung wird beim Start automatisch entfernt, um doppelte Befehle zu vermeiden.
+
 Mit **`/voiceannouncer-volume`** kannst du den Bot fuer **90 Sekunden** in deinem Voice-Channel halten, um ihn in Ruhe individuell leiser zu stellen oder zu muten:
 
 1. Betritt einen normalen Voice-Channel, den der Bot ueberwacht.
@@ -57,11 +59,15 @@ Mit **`/voiceannouncer-volume`** kannst du den Bot fuer **90 Sekunden** in deine
 4. Klicke im Voice-Channel per Rechtsklick auf **Discord Voice Announcer** und stelle die **Benutzerlautstaerke** ein (z. B. 30 %) oder waehle **Stummschalten**. Auf dem Handy das Bot-Profil lange gedrueckt halten; falls kein Mute vorhanden ist, auf 0 % stellen.
 5. Etwa alle **20 Sekunden** spricht der Bot einen kurzen Testtext. Nach der Einstellzeit verlaesst er den Channel automatisch.
 
+Die privaten Antworten des Bots sind nun vollstaendig auf **Englisch**. Die Startmeldung lautet:
+
+> I'll join your voice channel for **90 seconds** after any pending announcements have finished. Right-click my name and adjust **User Volume** or select **Mute**. I'll play a short test announcement approximately every 20 seconds so you can check the volume. Your settings only affect what you hear, not other listeners.
+
 Diese Einstellung betrifft nur **deine** Discord-Wiedergabe. Ein echter `/mute`- oder `/volume`-Befehl, der serverseitig nur eine einzelne Person stummschaltet, ist ueber die Discord-Bot-API nicht moeglich. Auch die nativen Discord-Bei- und Austrittssounds werden dadurch nicht unterdrueckt.
 
 **Hinweise:** Pro Server kann nur eine Einstell-Session gleichzeitig laufen. Pro Nutzer gibt es eine **120-Sekunden-Sperre** zwischen Aufrufen. Waehrend der 90 Sekunden wartet der Bot mit anderen Ansagen, und Ansagen, die laenger als 45 Sekunden in der Warteschlange liegen, werden verworfen. Wenn du deinen Channel verlaesst, endet die Session vorzeitig.
 
-Falls `/voiceannouncer-volume` nicht angezeigt wird, pruefe bei der Bot-Installation die Scopes **`bot`** und **`applications.commands`**, starte den Container neu und kontrolliere, ob `GUILD_ID` stimmt. Gegebenenfalls die Anwendung ueber **Installation** im Discord Developer Portal erneut autorisieren.
+Falls `/voiceannouncer-volume` nicht angezeigt wird, pruefe bei der Bot-Installation die Scopes **`bot`** und **`applications.commands`**, starte den Container neu und kontrolliere, ob `GUILD_ID` stimmt. Global registrierte Befehle koennen erst mit Verzoegerung im Bot-Profil sichtbar werden. Pruefe ausserdem **Use Application Commands** in den Serverrollen und eventuelle Regeln unter **Servereinstellungen > Integrationen**. Gegebenenfalls die Anwendung ueber **Installation** im Discord Developer Portal erneut autorisieren.
 
 **Serverseitiges Stummschalten** ist nicht das Richtige, weil es alle Teilnehmer betrifft.
 
