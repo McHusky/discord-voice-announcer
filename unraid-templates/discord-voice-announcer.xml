@@ -12,15 +12,15 @@
   <ReadMe>https://github.com/McHusky/discord-voice-announcer#readme</ReadMe>
   <Overview>Discord Voice Announcer for Unraid.&#13;
     &#13;
-    Temporarily joins a voice channel when someone enters or leaves, says a short English TTS announcement using a female voice, and disconnects immediately afterwards. No permanent voice connection. Optional /voiceannouncer-volume command temporarily joins for 90 seconds to let users adjust their individual Discord volume.&#13;
+    One container runs TWO different Discord bot identities: VoiceAnnouncer (join) and VoiceAnnouncer (leave), each with an independent voice connection and event queue. /voiceannouncer-volume brings both bots into your channel for 90 seconds to adjust their individual volume. This installation requires both different bot tokens.&#13;
     &#13;
-    No inbound ports, appdata volumes or database. Temporary MP3 audio is kept in RAM. No Docker activity logs are stored by default.
+    No inbound ports, appdata volumes or database. Temporary MP3 audio is kept in RAM. Docker logs are rotated locally (up to 30 MB).
   </Overview>
   <Category>Network:Other</Category>
   <WebUI/>
   <TemplateURL>https://raw.githubusercontent.com/McHusky/discord-voice-announcer/main/unraid-templates/discord-voice-announcer.xml</TemplateURL>
   <Icon>https://raw.githubusercontent.com/McHusky/discord-voice-announcer/main/icon.png</Icon>
-  <ExtraParams>--init --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m --log-driver=none --cap-drop=ALL --security-opt=no-new-privileges:true</ExtraParams>
+  <ExtraParams>--init --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m --log-driver=local --log-opt max-size=10m --log-opt max-file=3 --cap-drop=ALL --security-opt=no-new-privileges:true</ExtraParams>
   <PostArgs/>
   <CPUset/>
   <DonateText/>
@@ -28,17 +28,18 @@
   <Requires>1. Create a bot at discord.com/developers/applications.&#13;
     2. Invite with bot and applications.commands scopes and View Channels, Connect and Speak permissions. No privileged intents are needed.&#13;
     3. Find your server ID (Discord Developer Mode) and paste it below.&#13;
-    4. Configure the masked Discord token and optional voice/channel settings.&#13;
+    4. Set both masked bot tokens (JOIN in DISCORD_TOKEN_JOIN and LEAVE in DISCORD_TOKEN_LEAVE), and GUILD_ID.&#13;
+    5. Remove/stop previous join and leave announcer containers before starting this single paired instance. Do not run the same bot token twice.&#13;
     &#13;
-    Requires outbound Internet to Discord and Microsoft Edge TTS. No inbound ports or appdata folder required. Docker logs are intentionally disabled; remove --log-driver=none temporarily if troubleshooting. Inform server members that their display names are sent to an external TTS service.
+    Requires outbound Internet to Discord and Microsoft Edge TTS. No inbound ports or appdata folder required. Container logs are rotated and visible with docker logs discord-voice-announcer. Inform server members that their display names are sent to an external TTS service.
   </Requires>
-  <Config Name="DISCORD_TOKEN" Target="DISCORD_TOKEN" Default="" Mode="" Description="Discord bot token; keep private." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="DISCORD_TOKEN_JOIN" Target="DISCORD_TOKEN_JOIN" Default="" Mode="" Description="REQUIRED: token of the VoiceAnnouncer (join) Discord application. Must differ from the leave token!" Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="DISCORD_TOKEN_LEAVE" Target="DISCORD_TOKEN_LEAVE" Default="" Mode="" Description="REQUIRED: token of the separate VoiceAnnouncer (leave) Discord application. Must differ from the join token!" Type="Variable" Display="always" Required="true" Mask="true"/>
   <Config Name="GUILD_ID" Target="GUILD_ID" Default="" Mode="" Description="Discord server ID (right-click server - Copy Server ID)." Type="Variable" Display="always" Required="true" Mask="false"/>
   <Config Name="VOICE_CHANNEL_IDS" Target="VOICE_CHANNEL_IDS" Default="" Mode="" Description="Optional comma-separated Voice Channel IDs. Leave blank for all ordinary voice channels." Type="Variable" Display="always" Required="false" Mask="false"/>
-  <Config Name="ANNOUNCE_LEAVES" Target="ANNOUNCE_LEAVES" Default="true" Mode="" Description="Say when someone leaves (true or false)." Type="Variable" Display="always" Required="true" Mask="false"/>
   <Config Name="TTS_VOICE" Target="TTS_VOICE" Default="en-US-JennyNeural" Mode="" Description="Edge TTS voice. Default: female US English Jenny Neural." Type="Variable" Display="advanced" Required="true" Mask="false"/>
   <Config Name="TTS_RATE" Target="TTS_RATE" Default="-5%" Mode="" Description="Speech rate (e.g. -5%, +0%, +10%)." Type="Variable" Display="advanced" Required="true" Mask="false"/>
   <Config Name="TTS_TIMEOUT_SECONDS" Target="TTS_TIMEOUT_SECONDS" Default="25" Mode="" Description="Online speech generation timeout, in seconds." Type="Variable" Display="advanced" Required="false" Mask="false"/>
-  <Config Name="LOG_LEVEL" Target="LOG_LEVEL" Default="WARNING" Mode="" Description="Console log level. Docker logging is disabled by default." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="LOG_LEVEL" Target="LOG_LEVEL" Default="INFO" Mode="" Description="Console log level. Rotated logs available using docker logs." Type="Variable" Display="advanced" Required="false" Mask="false"/>
   <TailscaleStateDir/>
 </Container>

@@ -4,287 +4,163 @@
 
 # discord-voice-announcer
 
-![GHCR](https://img.shields.io/badge/GHCR-Docker-blue)
-![Unraid](https://img.shields.io/badge/Unraid-template-orange)
+![Docker / GHCR](https://img.shields.io/badge/GHCR-Docker-blue)
+![Unraid](https://img.shields.io/badge/Unraid-one%20container-orange)
+![Discord](https://img.shields.io/badge/Discord-two%20bots-5865F2)
 
-A lightweight Discord Gateway bot that announces when someone joins or leaves a voice channel using a friendly English text-to-speech voice.
+Two independent Discord bots, **VoiceAnnouncer (join)** and **VoiceAnnouncer (leave)**, announce when human users enter or leave voice channels. Both identities run in **one Docker container**, with separate Discord tokens, voice connections and announcement queues. A single slash command brings both into a channel temporarily so each listener can adjust their individual Discord volume.
 
-The bot listens for voice-state changes, briefly joins the affected channel, plays an announcement and disconnects again. It is designed for self-hosted Unraid environments without persistent voice connections, inbound ports or a database.
+**Designed for Unraid, GitHub Actions and GHCR**, in the style of the [discord-voice-tracker](https://github.com/McHusky/discord-voice-tracker) project. No database, persistent appdata directory or inbound port is needed.
 
 ---
 
 ## Features
 
-- Discord Gateway events (no polling)
-- Automatic voice-channel join and leave announcements
-- Channel switches announced as a leave in the old channel and a join in the new one
-- Female English voice by default: **Microsoft Jenny Neural** (`en-US-JennyNeural`)
-- Sequential announcement queue to handle events across multiple voice channels
-- Optional voice-channel allowlist and leave-announcement toggle
-- Global `/voiceannouncer-volume` slash command, discoverable from the bot profile, for personal volume/mute setup (usable only on the configured server)
-- No inbound ports, database or persistent voice connection
-- Unraid Docker template and automated GHCR image builds via GitHub Actions
+- **Join bot:** `Max joined the channel.`
+- **Leave bot:** `Max left the channel.`
+- **Parallel playback:** one bot can announce a leave in channel A while the other announces a join in channel B.
+- **Channel moves:** one leave in the old channel and one join in the new channel.
+- **No loops:** bot accounts, including the announcers themselves, are ignored.
+- **Short voice presence:** bots join, speak and disconnect; they do not remain in channels permanently.
+- **Separate work queues:** events for each bot are serialized for that bot alone, while the two bots can operate concurrently.
+- **Voice:** friendly female English Jenny Neural (`en-US-JennyNeural`), configurable speaking rate.
+- **`/voiceannouncer-volume`:** both bots enter your voice channel together for 90 seconds, alternating short English test announcements roughly every 10 seconds. Right-click each bot to set **User Volume** or **Mute** for yourself.
+- **Optional channel allowlist:** restrict monitoring to selected normal voice channels.
+- **No privileged gateway intents** required; no access to voice recordings.
+
+> **Limitations:** Discord's native bot join/leave sounds cannot be suppressed by this application. The leave bot may announce in an empty channel when the last human leaves (nobody will hear it). Each bot can connect to only one voice channel at a time **per guild**. The other bot remains free to work simultaneously.
 
 ---
 
-# Requirements
+## Requirements
 
-- A Discord Bot Token and your Discord Server ID
-- Bot permissions: **View Channels**, **Connect** and **Speak** (plus **Use Voice Activity** if your channel settings require it)
-- Outbound internet access to Discord and the Microsoft Edge online TTS service
-- Unraid with Docker enabled (or another Docker host with `linux/amd64` support)
-- **No privileged Gateway intents required**: SERVER MEMBERS INTENT, MESSAGE CONTENT INTENT and PRESENCE INTENT can remain disabled
+- **Two distinct Discord bot applications** installed in the **same server**.
+- Permission to add Discord bots and to run Docker on Unraid.
+- **Guild Install** with `bot` and `applications.commands` scopes; **View Channels**, **Connect** and **Speak** permissions for each bot. **Use Voice Activity** may also be enabled.
+- Your Discord **Server ID**.
+- Outbound Internet access to Discord and the online Microsoft Edge TTS service.
+- A GHCR image built from this repository, or Docker for a local build.
 
----
+The application does not require the privileged **Presence**, **Server Members** or **Message Content** intents. It uses the non-privileged **Voice States** intent.
 
-# 1️⃣ Create a Discord Bot
+## 1. Set up the Discord applications
 
-## Step 1 – Open Developer Portal
+Open the [Discord Developer Portal](https://discord.com/developers/applications).
 
-Go to: https://discord.com/developers/applications
+1. **Existing app → Join bot:** Rename the existing app to **VoiceAnnouncer (join)**. Retain its original bot token and the server installation. If the bot username cannot contain spaces/parentheses, set that text as its **server nickname** instead.
+2. **New app → Leave bot:** Create **VoiceAnnouncer (leave)** and obtain its **different** bot token.
+3. For **both** apps, under **Installation**, enable **Guild Install** with scopes `bot` and `applications.commands`. Grant View Channels, Connect and Speak (and optionally Use Voice Activity).
+4. Install both bots in the **same Discord server**. Leave Presence, Server Members and Message Content intents disabled.
+5. Enable Discord Developer Mode, right-click the server and choose **Copy Server ID**.
 
-## Step 2 – Create Application
+The command `/voiceannouncer-volume` belongs to the **join application's** global command registration. The leave application does not expose a separate command. Discord controls whether commands appear in the small bot-profile command panel; they should be accessible in channels where you can use application commands.
 
-- Click **New Application**
-- Choose a name (e.g. **Discord Voice Announcer**)
-- Click **Create**
+**Keep both tokens secret.** Store them only in Unraid's masked variables, or a local ignored `.env` file. Do not commit tokens to GitHub or paste them into chat.
 
-## Step 3 – Configure the Bot
+## 2. Publish the repository and Docker image
 
-- Open **Bot** in the left sidebar
-- A bot user is normally created automatically; if **Add Bot** is shown, click it
-- Keep **Public Bot** disabled if only you should be allowed to invite it
+This GitHub project is intended for `McHusky/discord-voice-announcer`.
 
-## Step 4 – Gateway Intents
+1. Replace the files in the repository with the contents of this package. **Remove obsolete tracked files**, including the old `compose.paired.yaml` and `unraid-templates/discord-voice-announcer-leave.xml`. A Git commit using `git add -A` records both additions and deletions; uploading in the GitHub web UI alone does not delete old files.
+2. Commit/push to the `main` branch.
+3. Open the repository's **Actions** page. The included `.github/workflows/docker-publish.yml` runs tests and builds/pushes an amd64 image to GHCR.
+4. Under GitHub **Packages**, make the `discord-voice-announcer` container package **Public**, or configure Unraid with GHCR credentials. Ensure the package has finished publishing before adding the container.
 
-Under **Bot → Privileged Gateway Intents**, leave these disabled:
-
-- **PRESENCE INTENT**
-- **SERVER MEMBERS INTENT**
-- **MESSAGE CONTENT INTENT**
-
-The bot uses the regular `GUILD_VOICE_STATES` Gateway intent, which does not require a privileged-intent switch in the Developer Portal.
-
-## Step 5 – Invite the Bot to Your Server
-
-Go to **Installation** (or **OAuth2 → URL Generator**).
-
-**Scope**
-
-- `bot`
-- `applications.commands` (required for the slash command and its discovery in the bot profile)
-
-**Bot Permissions**
-
-- View Channels
-- Connect
-- Speak
-- Use Voice Activity (recommended)
-
-Copy the installation URL, open it in your browser and add the bot to your server. **Administrator** permission is not required.
-
-## Step 6 – Copy the Token and Server ID
-
-- Under **Bot → Token**, click **Reset Token** if necessary, then copy your bot token
-- In Discord, enable **User Settings → Advanced → Developer Mode**
-- Right-click your server → **Copy Server ID**
-
-⚠️ Keep your bot token secret. Never commit it to GitHub.
-
----
-
-# 2️⃣ Installing
-
-### 📦 Using the Template in Unraid (Recommended)
-
-First publish the project to **`McHusky/discord-voice-announcer`**, let the included GitHub Actions workflow build `ghcr.io/mchusky/discord-voice-announcer:latest`, and make the GHCR package public (or otherwise accessible to Unraid).
-
-**The GitHub repository and container image must exist before the following download/install steps will work.**
-
-For the initial installation only, run this command in the Unraid terminal:
-
-```bash
-mkdir -p /boot/config/plugins/dockerMan/templates-user
-wget -O /boot/config/plugins/dockerMan/templates-user/discord-voice-announcer.xml \
-  https://raw.githubusercontent.com/McHusky/discord-voice-announcer/main/unraid-templates/discord-voice-announcer.xml
-```
-
-Then in Unraid:
-
-1. Go to **Docker → Add Container**
-2. Select the **discord-voice-announcer** template
-3. Fill in the variables:
-
-| Variable | Description |
-| --- | --- |
-| `DISCORD_TOKEN` | Your secret Discord Bot Token (masked in Unraid) |
-| `GUILD_ID` | Your Discord Server ID |
-| `VOICE_CHANNEL_IDS` | Optional comma-separated voice-channel IDs; blank = all normal voice channels |
-| `ANNOUNCE_LEAVES` | `true` (default) or `false` |
-| `TTS_VOICE` | `en-US-JennyNeural` (default); e.g. `en-GB-SoniaNeural` |
-| `TTS_RATE` | `-5%` (default); e.g. `+0%` or `+10%` |
-| `TTS_TIMEOUT_SECONDS` | TTS request timeout; default `25` seconds |
-| `LOG_LEVEL` | Default `WARNING` |
-
-4. Click **Apply** and start the container
-
-No port mappings, appdata folder or database are needed. The image includes FFmpeg and Opus support. The template uses a read-only filesystem, temporary RAM storage for generated audio and disabled Docker logging (`--log-driver=none`).
-
-### 🛠 Alternative Installation (Manual CLI)
-
-If you prefer not to use the Unraid template, you can run the container manually after its image has been published.
-
-**Pull the image:**
-
-```bash
-docker pull ghcr.io/mchusky/discord-voice-announcer:latest
-```
-
-**Run the container:**
-
-```bash
-docker run -d \
-  --name discord-voice-announcer \
-  -e DISCORD_TOKEN="YOUR_DISCORD_BOT_TOKEN" \
-  -e GUILD_ID="YOUR_SERVER_ID" \
-  -e ANNOUNCE_LEAVES="true" \
-  -e TTS_VOICE="en-US-JennyNeural" \
-  -e TTS_RATE="-5%" \
-  --restart unless-stopped \
-  --init \
-  --read-only \
-  --tmpfs /tmp:rw,noexec,nosuid,size=64m \
-  --log-driver=none \
-  --cap-drop=ALL \
-  --security-opt=no-new-privileges:true \
-  ghcr.io/mchusky/discord-voice-announcer:latest
-```
-
-⚠️ Typing a token in a terminal command can expose it in shell history. The masked Unraid template field is recommended.
-
-**Check container status:**
-
-```bash
-docker inspect discord-voice-announcer --format 'Status={{.State.Status}} ExitCode={{.State.ExitCode}}'
-```
-
-Normal `docker logs` output is unavailable while `--log-driver=none` is enabled.
-
----
-
-# 3️⃣ Configure Voice Announcements
-
-1. Enter your bot token as `DISCORD_TOKEN` and server ID as `GUILD_ID` in Unraid.
-2. Leave `VOICE_CHANNEL_IDS` empty to monitor **all regular voice channels**. To restrict the bot, enable Discord Developer Mode, right-click the desired voice channels, copy their IDs and enter them separated by commas.
-3. Keep `ANNOUNCE_LEAVES=true` to announce departures, or set it to `false` to announce joins only.
-4. Leave `TTS_VOICE=en-US-JennyNeural` and `TTS_RATE=-5%` for the default friendly female English voice.
-5. Start the container, join a voice channel with a normal user account, and test joining, leaving and switching channels.
-
-**Example spoken announcements:**
+Published image:
 
 ```text
-Max joined the channel.
-Max left the channel.
+ghcr.io/mchusky/discord-voice-announcer:latest
 ```
 
-The bot generates the short audio clip first, enters the voice channel to play it and disconnects immediately afterwards. It works through one voice action at a time because Discord allows only one active voice connection per bot per server. Multiple events may therefore be announced with a delay. Announcements queued for more than 45 seconds are discarded as stale (for example, during volume setup).
+The workflow requires GitHub Actions enabled and `GITHUB_TOKEN` package write permission (granted in the workflow); no personal access token is hard-coded in the repository.
 
-**Notes:**
+## 3. Fresh installation on Unraid (recommended)
 
-- When the last person leaves a channel, the bot may still play a leave announcement there even though nobody remains to hear it.
-- The bot ignores other bots, Stage channels and changes such as mute/deafen/video toggles.
-- Each temporary bot connection can trigger Discord's normal join/leave sounds for listeners; the bot cannot disable those sounds on their behalf.
-- If a voice channel is full or its permissions deny access, an announcement may be skipped.
+**Stop and remove all OLD Voice Announcer containers** (the previous join and leave deployments) first. Do **not** remove the two Discord applications from your Discord server.
 
----
+1. Open an **Unraid Terminal**.
+2. Install the new user template **after the updated file is on GitHub**:
 
-# 🔊 Personal Volume and Mute (Discord)
+   ```bash
+   mkdir -p /boot/config/plugins/dockerMan/templates-user
+   wget -O /boot/config/plugins/dockerMan/templates-user/my-discord-voice-announcer.xml \
+     https://raw.githubusercontent.com/McHusky/discord-voice-announcer/main/unraid-templates/discord-voice-announcer.xml
+   ```
 
-Use the **`/voiceannouncer-volume`** slash command so that the bot stays visible long enough to configure its **individual user volume** in your Discord client.
+3. In **Unraid → Docker → Add Container**, select the **discord-voice-announcer** user template (it may appear with a `my-` prefix). Check that it has **both token fields**; do not select an old single-bot template.
+4. Enter **both distinct tokens** and the server ID:
 
-1. Join a normal voice channel that the announcer monitors.
-2. In any text channel on the server, type **`/voiceannouncer-volume`** and submit the command.
-3. After pending announcements finish, the bot joins your voice channel for **90 seconds**.
-4. Right-click **Discord Voice Announcer** in the voice participant list. Set **User Volume** (for example, **30%**) or choose **Mute**. On mobile, long-press the bot's profile and adjust its volume (set to **0%** if there is no individual mute option).
-5. The bot plays a brief English test sentence about every **20 seconds** so you can hear the result. It disconnects automatically when the setup time expires.
+   | Variable | Value |
+   | --- | --- |
+   | `DISCORD_TOKEN_JOIN` | **Join** bot token (masked; required) |
+   | `DISCORD_TOKEN_LEAVE` | **Leave** bot token (masked; required) |
+   | `GUILD_ID` | Discord server ID (required) |
+   | `VOICE_CHANNEL_IDS` | Blank for all regular voice channels; optional comma-separated channel IDs |
+   | `TTS_VOICE` | `en-US-JennyNeural` |
+   | `TTS_RATE` | `-5%` |
+   | `TTS_TIMEOUT_SECONDS` | `25` |
+   | `LOG_LEVEL` | `INFO` |
 
-**Bot profile commands:** `/voiceannouncer-volume` is registered **globally** so Discord can list it in the app/bot profile's **Commands** section. Click the bot avatar or name to open its profile. Depending on your Discord client, the command list may appear under **Commands**, **Try My Commands** or **View All Commands**. Command availability is still limited to server channels, and the bot additionally checks `GUILD_ID` before doing anything. Discord controls the exact layout and visibility of profile commands.
+5. Leave the network type as **bridge**; no port mappings or appdata paths are needed. Choose **Apply** to pull and launch the image.
+6. Verify that **both** Discord bot accounts show as online. Open the Unraid container log; look for both `mode=join` and `mode=leave` startup messages. Logs are locally rotated at 10 MB × 3 files.
+7. Test a join, a leave, a move between channels and `/voiceannouncer-volume` in a regular voice channel. The joined and left announcements should be played by separate bot identities.
 
-**Private command reply (English):**
+**Important:** Each token must appear in **one running container only**. Never restart the old separate leave container while the new paired instance uses that token.
 
-> I'll join your voice channel for **90 seconds** after any pending announcements have finished. Right-click my name and adjust **User Volume** or select **Mute**. I'll play a short test announcement approximately every 20 seconds so you can check the volume. Your settings only affect what you hear, not other listeners.
+For additional step-by-step guidance in German, see [UNRAID_SETUP_DE.md](UNRAID_SETUP_DE.md).
 
-All validation, cooldown and busy responses from the command are in English as well.
+## 4. Command and audio behavior
 
-**This is a personal Discord setting.** Only you hear the changed volume; everyone else continues to hear the announcer at their own chosen level. The bot **cannot implement a true `/mute` or `/volume` command that changes just one listener's audio**: individual playback controls are managed by each Discord client, not by the bot API.
+Run `/voiceannouncer-volume` in a text channel on the configured server while connected to a regular voice channel.
 
-**Limits:** One volume-setup session may run or wait at a time, and a user can start a new session at most once every **120 seconds**. Since Discord allows only one voice connection per bot per server, join/leave announcements from other channels wait during the 90-second setup period; events older than 45 seconds are skipped. If you leave the channel, setup ends early. The bot's join and leave may still trigger Discord's normal notification sounds; changing the bot's volume does not silence those client notification sounds.
+- Both announcers finish any already queued audio and then join **your current channel together**.
+- The join bot and leave bot alternate short spoken samples for **90 seconds**.
+- Right-click each bot in the voice participant list and adjust **User Volume**, or **Mute** it. The setting affects **only your own Discord client**; the bot cannot change your personal volume through the API.
+- Each bot disconnects after the adjustment window. A per-user cooldown and queue limits avoid repeated abuse; stale queued announcements are dropped.
 
-### If the slash command is missing
+During normal events, each bot generates an MP3 in temporary storage, joins the relevant channel, speaks, disconnects, and removes the MP3. Neither bot records or listens to conversation audio (`self_deaf=True`).
 
-- Confirm the bot was installed with the `bot` and `applications.commands` scopes. If in doubt, re-authorize the application via the Discord Developer Portal's **Installation** page.
-- Restart the container. The bot registers a **global** `/voiceannouncer-volume` command and removes the previous server-scoped version at startup; this prevents duplicates in the server.
-- Global commands can take a little while to show in Discord's UI. Refresh/restart the Discord client and check the bot profile again.
-- Verify `GUILD_ID` is the server where you run the command; the bot rejects calls from any other server.
-- Ensure your role has Discord's **Use Application Commands** permission and check any per-command restrictions under **Server Settings → Integrations**.
-- If profile discovery still differs from another bot, note that Discord controls the profile command panel; the bot cannot force the exact same visual layout on all clients.
+## 5. Local Docker Compose (alternative)
 
-**Do not use Server Mute:** that is a moderator action affecting everyone, not a personal preference.
-
----
-
-# 🐞 Troubleshooting
-
-#### Bot is offline or unresponsive
-
-- Make sure the Unraid container is running and `DISCORD_TOKEN` and `GUILD_ID` are correct.
-- Confirm the bot was invited to the same Discord server and can see the voice channels.
-- Check that the Unraid host can reach Discord over the internet.
-
-#### Bot does not join a voice channel
-
-- Check **View Channels**, **Connect** and **Speak** permissions on that specific channel.
-- Check `VOICE_CHANNEL_IDS` if you configured a channel allowlist.
-- A full channel, temporary Discord voice problem or another pending announcement can delay/prevent the connection.
-
-#### Bot joins but does not speak
-
-- The container needs outbound internet access to the Microsoft Edge TTS service.
-- Verify the container image was built with FFmpeg, Opus and the Discord voice dependencies.
-- Try the default `TTS_VOICE=en-US-JennyNeural` and `TTS_RATE=-5%` settings.
-- Edge TTS uses an unofficial service endpoint, so occasional outages or incompatibilities are possible.
-
-#### Container stops immediately
-
-Check its exit status:
+The default `compose.yaml` also runs the two applications in **one** container:
 
 ```bash
-docker inspect discord-voice-announcer --format 'ExitCode={{.State.ExitCode}} Error={{.State.Error}}'
+cp .env.example .env
+# Edit .env locally and set both DISCORD_TOKEN_JOIN and DISCORD_TOKEN_LEAVE
+# plus GUILD_ID. Never commit .env.
+docker compose up -d --build
+docker compose logs -f
 ```
 
-Invalid or missing required variables can cause startup to fail. If needed, temporarily enable Docker logs in the Unraid container's advanced settings to diagnose the issue.
+Both Docker Compose and Unraid pass `DISCORD_TOKEN_JOIN` and `DISCORD_TOKEN_LEAVE` directly to the container. Both bots start automatically; there is no mode setting. Do not run both Docker Compose and Unraid's container template at the same time.
 
-#### No Docker logs
+## 6. Troubleshooting
 
-This is intentional: the Unraid template sets `--log-driver=none` to avoid recording activity logs. For troubleshooting, temporarily remove that flag from **Extra Parameters**, recreate the container, and use `docker logs -f discord-voice-announcer`. Restore the flag afterwards if you want logging disabled.
+| Problem | Check |
+| --- | --- |
+| Container exits at startup | Ensure both `DISCORD_TOKEN_JOIN` and `DISCORD_TOKEN_LEAVE` are present, valid and different; check logs. Missing tokens intentionally prevent startup. |
+| Only one bot comes online | Check the relevant bot token, bot installation and Discord gateway connection in the container logs. |
+| One bot keeps disconnecting | Ensure no old container/process is logged in with the same token. |
+| Bot is online but silent | Check View Channels, Connect and Speak in the target channel; check outbound Discord/Edge TTS connectivity. |
+| Command missing | Check `applications.commands` scope and Discord **Server Settings → Integrations**; command is installed on the **join** app only. Global command updates may take time to appear. |
+| Extra native join/leave sounds | Those come from the Discord clients and cannot be disabled by a bot server-side. |
+| No speech after last human leaves | Nobody is in the channel to hear it, even if the leave bot temporarily joins. |
+| Commands seem to be duplicated | Ensure previous bot containers are stopped and restarted on the current image. Legacy guild-scoped commands are cleared on startup. |
+| No logs | In Unraid, inspect the currently running container and ensure the new XML template with rotated logs was used. |
 
-#### Cannot download the image
+Useful Unraid command:
 
-Check that GitHub Actions successfully published `ghcr.io/mchusky/discord-voice-announcer:latest` and that the GHCR package is public or authenticated for your Unraid host.
+```bash
+docker logs --tail 100 discord-voice-announcer
+```
 
----
+## Security and privacy
 
-# 🛡 Security Notes
+- Discord tokens are secrets. The XML masks them in Unraid's editor; they still exist in Docker container configuration, accessible to administrators. Never include tokens in logs or issues.
+- User **display names** in announcements are sent to an external Microsoft Edge TTS service. This is an online, unofficial TTS endpoint and may change or become unavailable.
+- No incoming network ports, database, persistent volume, recorded voice or message-content access.
+- Runtime: unprivileged container user, read-only root filesystem, temporary audio in `/tmp` tmpfs, limited container logs.
 
-- Never commit or share your Discord Bot Token. Store it in the masked Unraid template field.
-- The bot joins voice channels with its microphone reception disabled (`self_deaf=True`) and does not record participants' audio.
-- **Discord display names and the announcement text are sent to Microsoft Edge TTS** to synthesize speech. Inform server members about this external service.
-- Generated MP3 files exist only temporarily in the container's `/tmp` RAM filesystem and are removed after playback.
-- No database, permanent voice connection or inbound port is needed. Events missed while the bot is offline cannot be replayed.
-- The container runs as a non-root user with a read-only filesystem and restricted Linux privileges.
+## License
 
----
-
-# 📄 License
-
-MIT. See [LICENSE](LICENSE).
+[MIT](LICENSE).

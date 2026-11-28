@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Mapping
 
 
@@ -12,6 +12,7 @@ class Settings:
     guild_id: int
     channel_ids: frozenset[int]
     announce_leaves: bool
+    announce_mode: str
     voice: str
     rate: str
     tts_timeout: float
@@ -46,16 +47,21 @@ def parse_bool(value: str, variable: str) -> bool:
     raise ValueError(f"{variable} must be true or false.")
 
 
-def load_settings(env: Mapping[str, str]) -> Settings:
-    token = env.get("DISCORD_TOKEN", "").strip()
-    if not token or token in {"YOUR_BOT_TOKEN", "PASTE_BOT_TOKEN_HERE"}:
-        raise ValueError("DISCORD_TOKEN is missing. Set it in Unraid or in your local .env file.")
+def load_settings(env: Mapping[str, str], *, announce_mode: str = "join") -> Settings:
+    token = env.get("DISCORD_TOKEN_JOIN", "").strip()
+    if not token or token in {"YOUR_BOT_TOKEN", "YOUR_JOIN_BOT_TOKEN", "PASTE_BOT_TOKEN_HERE"}:
+        raise ValueError("DISCORD_TOKEN_JOIN is missing. Set it in Unraid or in your local .env file.")
 
     # Prefer the same name as McHusky/discord-voice-tracker; retain the old
     # example project's variable as a backwards-compatible alternative.
     guild_raw = env.get("GUILD_ID", "").strip() or env.get("DISCORD_GUILD_ID", "").strip()
     guild_id = parse_discord_id(guild_raw, "GUILD_ID")
     channel_ids = parse_channel_ids(env.get("VOICE_CHANNEL_IDS", ""))
+    # Role selection is internal, NOT an Unraid/environment variable.
+    # load_paired_settings() always creates one join role and one leave role.
+    if announce_mode not in {"join", "leave", "both"}:
+        raise ValueError("Internal announce_mode must be join, leave or both.")
+    # Legacy switch: only relevant in backwards-compatible 'both' mode.
     announce_leaves = parse_bool(env.get("ANNOUNCE_LEAVES", "true"), "ANNOUNCE_LEAVES")
 
     voice = env.get("TTS_VOICE", "en-US-JennyNeural").strip()
@@ -75,7 +81,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     except (ValueError, TypeError) as exc:
         raise ValueError("TTS_TIMEOUT_SECONDS must be between 5 and 120.") from exc
 
-    level = env.get("LOG_LEVEL", "WARNING").strip().upper()
+    level = env.get("LOG_LEVEL", "INFO").strip().upper()
     if level not in {"DEBUG", "INFO", "WARNING", "ERROR"}:
         raise ValueError("LOG_LEVEL must be DEBUG, INFO, WARNING or ERROR.")
 
@@ -84,8 +90,26 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         guild_id=guild_id,
         channel_ids=channel_ids,
         announce_leaves=announce_leaves,
+        announce_mode=announce_mode,
         voice=voice,
         rate=rate,
         tts_timeout=timeout,
         log_level=level,
     )
+
+
+def load_paired_settings(env: Mapping[str, str]) -> tuple[Settings, Settings]:
+    """Build independent join and leave clients for one shared Docker container.
+
+    Fail fast when either token is missing: a partial installation would otherwise
+    silently announce only joins and make diagnosing Unraid setup difficult.
+    """
+    primary = load_settings(env, announce_mode="join")
+    second_token = env.get("DISCORD_TOKEN_LEAVE", "").strip()
+    if not second_token or second_token in {
+        "YOUR_LEAVE_BOT_TOKEN", "PASTE_BOT_TOKEN_HERE", "YOUR_BOT_TOKEN"
+    }:
+        raise ValueError("DISCORD_TOKEN_LEAVE is missing. Configure the second bot token in Unraid.")
+    if second_token == primary.token:
+        raise ValueError("Join and leave bot tokens must be different Discord tokens.")
+    return primary, replace(primary, token=second_token, announce_mode="leave")

@@ -1,4 +1,4 @@
-"""Discord Voice Announcer: announce join/leave and offer temporary volume setup."""
+"""Discord Voice Announcer: two independent bots in one container."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import edge_tts
 from discord import app_commands
 from dotenv import load_dotenv
 
-from config import Settings, load_settings
+from config import Settings, load_paired_settings
 from logic import plan_channel_events
 
 LOG = logging.getLogger("voice-announcer")
@@ -28,6 +28,10 @@ VOLUME_SETUP_COOLDOWN_SECONDS = 120
 # Do not narrate old events after another user has been calibrating the bot.
 MAX_ANNOUNCEMENT_AGE_SECONDS = 45
 VOLUME_TEST_MESSAGE = "This is the Discord Voice Announcer. You can adjust my volume now."
+JOIN_VOLUME_TEST_MESSAGE = "This is the join announcer. Adjust my volume now."
+LEAVE_VOLUME_TEST_MESSAGE = "This is the leave announcer. Adjust my volume now."
+PAIR_QUEUE_WAIT_SECONDS = 120
+PAIR_CONNECT_WAIT_SECONDS = 25
 
 
 @dataclass(frozen=True)
@@ -42,10 +46,50 @@ class Announcement:
         return f"{self.display_name} {self.action} the channel."
 
 
+@dataclass
+class PairedVolumeSession:
+    """Two-stage barrier: synthesize first, then connect both voice clients.
+
+    Each voice connection belongs to a different Discord bot account. An
+    error on either side releases the other side rather than hanging it.
+    """
+
+    prepared: set[str] = field(default_factory=set)
+    connected: set[str] = field(default_factory=set)
+    prepared_event: asyncio.Event = field(default_factory=asyncio.Event)
+    connected_event: asyncio.Event = field(default_factory=asyncio.Event)
+    failed: bool = False
+    start_time: float | None = None
+
+    async def wait_for(self, stage: str, mode: str) -> bool:
+        if self.failed:
+            return False
+        roles = self.prepared if stage == "prepared" else self.connected
+        event = self.prepared_event if stage == "prepared" else self.connected_event
+        roles.add(mode)
+        if roles == {"join", "leave"}:
+            if stage == "connected":
+                self.start_time = time.monotonic()
+            event.set()
+        try:
+            await asyncio.wait_for(
+                event.wait(), timeout=PAIR_QUEUE_WAIT_SECONDS if stage == "prepared" else PAIR_CONNECT_WAIT_SECONDS
+            )
+        except asyncio.TimeoutError:
+            self.abort()
+        return not self.failed
+
+    def abort(self) -> None:
+        self.failed = True
+        self.prepared_event.set()
+        self.connected_event.set()
+
+
 @dataclass(frozen=True)
 class VolumeSetup:
     channel_id: int
     requester: discord.Member
+    paired: PairedVolumeSession | None = None
 
 
 def spoken_name(value: str) -> str:
@@ -55,13 +99,15 @@ def spoken_name(value: str) -> str:
 
 
 class VoiceAnnouncer(discord.Client):
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, *, enable_volume_command: bool = True) -> None:
         intents = discord.Intents.default()
         intents.guilds = True
         intents.voice_states = True
         # No privileged members, message content or presence intent required.
         super().__init__(intents=intents)
         self.settings = settings
+        # Only used by paired mode: the join application owns the one command.
+        self.partner: VoiceAnnouncer | None = None
         # Discord permits one active voice connection per bot per guild.
         # A single worker serializes announcements and temporary setup sessions.
         self.pending: asyncio.Queue[Announcement | VolumeSetup] = asyncio.Queue(maxsize=100)
@@ -71,30 +117,40 @@ class VoiceAnnouncer(discord.Client):
 
         self.tree = app_commands.CommandTree(self)
 
-        # Global registration makes this command discoverable on the bot profile.
+        # Distinct command names avoid ambiguous autocomplete when both
+        # Discord applications are installed on the same server.
+        command_name = (
+            "voiceannouncer-leave-volume"
+            if settings.announce_mode == "leave"
+            else "voiceannouncer-volume"
+        )
+        # Global registration allows Discord to surface the command in app UI,
+        # but the Discord client controls whether it appears in the bot profile.
         # Discord still restricts invocation to guilds, and handle_adjust_volume
         # checks the exact GUILD_ID before performing any action.
-        @self.tree.command(
-            name="voiceannouncer-volume",
-            description="Keep the announcer in your voice channel briefly to adjust its volume.",
-        )
-        @app_commands.guild_only()
-        @app_commands.allowed_installs(guilds=True, users=False)
-        async def voiceannouncer_volume(interaction: discord.Interaction) -> None:
-            await self.handle_adjust_volume(interaction)
+        if enable_volume_command:
+            @self.tree.command(
+                name=command_name,
+                description="Temporarily join your voice channel to adjust announcer volume.",
+            )
+            @app_commands.guild_only()
+            @app_commands.allowed_installs(guilds=True, users=False)
+            async def voiceannouncer_volume(interaction: discord.Interaction) -> None:
+                await self.handle_adjust_volume(interaction)
 
     async def setup_hook(self) -> None:
         # Called once, unlike on_ready (may run again after gateway reconnect).
         self.worker_task = asyncio.create_task(self.announcement_worker())
         try:
             synced = await self.tree.sync()
-            LOG.info("Registered %d global slash command(s).", len(synced))
+            LOG.info("Registered %d global slash command(s) for mode %s.", len(synced), self.settings.announce_mode)
         except discord.HTTPException:
             # Do not remove the previous guild command if global sync failed.
-            LOG.exception("Could not register the global /voiceannouncer-volume command. Check app installation scopes.")
+            LOG.exception("Could not register global slash command. Check app installation scopes.")
             return
 
-        # Older releases registered /voiceannouncer-volume directly in GUILD_ID.
+        # The original join bot registered /voiceannouncer-volume on this guild.
+        # This cleanup touches only THIS Discord application, not the other bot.
         # Remove that old guild-scoped command to prevent duplicates/shadowing.
         guild = discord.Object(id=self.settings.guild_id)
         try:
@@ -105,7 +161,8 @@ class VoiceAnnouncer(discord.Client):
             LOG.exception("Could not remove the old guild-scoped command; the global command is already registered.")
 
     async def on_ready(self) -> None:
-        LOG.info("Connected to Discord; configured guild ID: %s", self.settings.guild_id)
+        LOG.info("Discord client ready as %s (mode=%s, guild_id=%s)",
+                 self.user, self.settings.announce_mode, self.settings.guild_id)
 
     async def handle_adjust_volume(self, interaction: discord.Interaction) -> None:
         guild = interaction.guild
@@ -142,18 +199,53 @@ class VoiceAnnouncer(discord.Client):
             await interaction.response.send_message("The announcer is busy right now. Please try again later.", ephemeral=True)
             return
 
-        # No await between checking and setting this flag, so two commands cannot
-        # enqueue overlapping voice setup sessions on this event loop.
+        other = self.partner
+        if other is not None:
+            if not other.is_ready():
+                await interaction.response.send_message(
+                    "The leave announcer is not connected yet. Please try again shortly.", ephemeral=True
+                )
+                return
+            other_channel = other.get_channel(channel.id)
+            if (not isinstance(other_channel, discord.VoiceChannel)
+                    or (other.settings.channel_ids and channel.id not in other.settings.channel_ids)
+                    or not other.can_speak_in(other_channel)):
+                await interaction.response.send_message(
+                    "The leave announcer cannot access this voice channel.", ephemeral=True
+                )
+                return
+            if other.volume_setup_pending or other.pending.full():
+                await interaction.response.send_message(
+                    "The leave announcer is busy with another volume session. Please try again later.",
+                    ephemeral=True,
+                )
+                return
+
+        # No await between checking both queues and enqueuing both sessions.
+        # This preserves one session at a time and the per-user cooldown.
+        paired = PairedVolumeSession() if other is not None else None
         self.volume_setup_pending = True
         self.last_volume_setup_by_user[member.id] = now
-        self.pending.put_nowait(VolumeSetup(channel.id, member))
-        await interaction.response.send_message(
-            "I'll join your voice channel for **90 seconds** after any pending announcements have finished. "
-            "Right-click my name and adjust **User Volume** or select **Mute**. "
-            "I'll play a short test announcement approximately every 20 seconds so you can check the volume. "
-            "Your settings only affect what you hear, not other listeners.",
-            ephemeral=True,
-        )
+        self.pending.put_nowait(VolumeSetup(channel.id, member, paired))
+        if other is not None:
+            other.volume_setup_pending = True
+            other.last_volume_setup_by_user[member.id] = now
+            other.pending.put_nowait(VolumeSetup(channel.id, member, paired))
+            await interaction.response.send_message(
+                "**Both announcers** will join your voice channel together for **90 seconds** "
+                "after their queued announcements. Right-click each bot and choose "
+                "**User Volume** or **Mute**. They will take turns playing short English "
+                "test messages about every 10 seconds. Your settings affect only you.",
+                ephemeral=True,
+            )
+        else:
+            await interaction.response.send_message(
+                "I'll join your voice channel for **90 seconds** after any pending announcements have finished. "
+                "Right-click my name and adjust **User Volume** or select **Mute**. "
+                "I'll play a short test announcement approximately every 20 seconds so you can check the volume. "
+                "Your settings only affect what you hear, not other listeners.",
+                ephemeral=True,
+            )
 
     async def on_voice_state_update(
         self,
@@ -166,7 +258,12 @@ class VoiceAnnouncer(discord.Client):
 
         previous_id = before.channel.id if before.channel else None
         current_id = after.channel.id if after.channel else None
-        events = plan_channel_events(previous_id, current_id, self.settings.announce_leaves)
+        events = plan_channel_events(
+            previous_id,
+            current_id,
+            self.settings.announce_leaves,
+            self.settings.announce_mode,
+        )
 
         for channel_id, action in events:
             channel = before.channel if action == "left" else after.channel
@@ -284,34 +381,91 @@ class VoiceAnnouncer(discord.Client):
                 await self.disconnect_voice(channel, voice_client)
 
     async def run_volume_setup(self, request: VolumeSetup) -> None:
+        paired = request.paired
         channel = self.get_channel(request.channel_id)
         if not isinstance(channel, discord.VoiceChannel) or not self.can_speak_in(channel):
             LOG.warning("Volume setup channel missing or inaccessible; request skipped.")
+            if paired is not None:
+                paired.abort()
             return
 
-        # Don't jump into an unrelated or now-empty channel if the requester moved.
         member = request.requester
-        if member.voice is None or member.voice.channel != channel:
+        # In paired mode, the member belongs to the join client's Discord cache,
+        # while the leave client's channel is a DIFFERENT Python object.
+        if member.voice is None or member.voice.channel is None or member.voice.channel.id != channel.id:
             LOG.info("Volume setup requester moved out of channel; request skipped.")
+            if paired is not None:
+                paired.abort()
             return
+
+        if paired is None:
+            message = VOLUME_TEST_MESSAGE
+        elif self.settings.announce_mode == "join":
+            message = JOIN_VOLUME_TEST_MESSAGE
+        else:
+            message = LEAVE_VOLUME_TEST_MESSAGE
 
         with tempfile.TemporaryDirectory(prefix="voice-volume-setup-") as temp_dir:
             audio_path = Path(temp_dir) / "test.mp3"
-            await self.prepare_audio(VOLUME_TEST_MESSAGE, audio_path)
             voice_client: discord.VoiceClient | None = None
             try:
+                await self.prepare_audio(message, audio_path)
+                # Wait until both clients have prepared audio, so queued messages
+                # on one bot do not shorten the other bot's adjustment window.
+                if paired is not None and not await paired.wait_for("prepared", self.settings.announce_mode):
+                    return
+                if member.voice is None or member.voice.channel is None or member.voice.channel.id != channel.id:
+                    if paired is not None:
+                        paired.abort()
+                    return
+
                 voice_client = await self.connect_voice(channel)
-                end_time = time.monotonic() + VOLUME_SETUP_SECONDS
-                while time.monotonic() < end_time:
-                    # The user can right-click the bot between these samples.
-                    if member.voice is None or member.voice.channel != channel:
-                        break
-                    await self.play_audio(voice_client, audio_path)
-                    remaining = end_time - time.monotonic()
-                    if remaining > 0:
-                        await asyncio.sleep(min(VOLUME_SAMPLE_INTERVAL_SECONDS, remaining))
+                # Both bot accounts must be connected before the tests begin.
+                if paired is not None:
+                    if not await paired.wait_for("connected", self.settings.announce_mode):
+                        return
+                    await self.play_paired_samples(paired, member, channel, voice_client, audio_path)
+                else:
+                    end_time = time.monotonic() + VOLUME_SETUP_SECONDS
+                    while time.monotonic() < end_time:
+                        if member.voice is None or member.voice.channel is None or member.voice.channel.id != channel.id:
+                            break
+                        await self.play_audio(voice_client, audio_path)
+                        remaining = end_time - time.monotonic()
+                        if remaining > 0:
+                            await asyncio.sleep(min(VOLUME_SAMPLE_INTERVAL_SECONDS, remaining))
+            except BaseException:
+                if paired is not None:
+                    paired.abort()
+                raise
             finally:
                 await self.disconnect_voice(channel, voice_client)
+
+    async def play_paired_samples(
+        self,
+        paired: PairedVolumeSession,
+        member: discord.Member,
+        channel: discord.VoiceChannel,
+        voice_client: discord.VoiceClient,
+        audio_path: Path,
+    ) -> None:
+        """Keep both bots present for 90s; alternate distinct samples every 10s."""
+        assert paired.start_time is not None
+        end_time = paired.start_time + VOLUME_SETUP_SECONDS
+        sample_offset = 0 if self.settings.announce_mode == "join" else VOLUME_SAMPLE_INTERVAL_SECONDS / 2
+        sample_at = paired.start_time + sample_offset
+        while sample_at < end_time and not paired.failed:
+            if member.voice is None or member.voice.channel is None or member.voice.channel.id != channel.id:
+                paired.abort()
+                break
+            await asyncio.sleep(max(0, sample_at - time.monotonic()))
+            if paired.failed or member.voice is None or member.voice.channel is None or member.voice.channel.id != channel.id:
+                paired.abort()
+                break
+            await self.play_audio(voice_client, audio_path)
+            sample_at += VOLUME_SAMPLE_INTERVAL_SECONDS
+        if not paired.failed:
+            await asyncio.sleep(max(0, end_time - time.monotonic()))
 
     async def close(self) -> None:
         if self.worker_task is not None:
@@ -323,7 +477,7 @@ class VoiceAnnouncer(discord.Client):
 def main() -> None:
     load_dotenv()
     try:
-        settings = load_settings(os.environ)
+        settings, paired_leave_settings = load_paired_settings(os.environ)
     except ValueError as exc:
         raise SystemExit(f"Configuration error: {exc}") from exc
 
@@ -331,7 +485,20 @@ def main() -> None:
         level=getattr(logging, settings.log_level),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    VoiceAnnouncer(settings).run(settings.token, log_handler=None)
+    # Each Discord application has its own gateway, voice state and worker.
+    # Running them on one event loop lets the join app coordinate the shared
+    # volume command while announcements in different channels stay parallel.
+    async def run_pair() -> None:
+        join = VoiceAnnouncer(settings)
+        leave = VoiceAnnouncer(paired_leave_settings, enable_volume_command=False)
+        join.partner = leave
+        async with join, leave:
+            await asyncio.gather(
+                join.start(settings.token, reconnect=True),
+                leave.start(paired_leave_settings.token, reconnect=True),
+            )
+
+    asyncio.run(run_pair())
 
 
 if __name__ == "__main__":

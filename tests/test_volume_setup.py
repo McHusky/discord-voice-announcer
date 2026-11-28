@@ -117,8 +117,8 @@ class VolumeCommandTests(unittest.IsolatedAsyncioTestCase):
     def setUpClass(cls):
         cls.bot_module = load_bot_with_fakes()
 
-    def make_client(self):
-        settings = load_settings({'DISCORD_TOKEN': 'dummy', 'GUILD_ID': '1234'})
+    def make_client(self, mode="both"):
+        settings = load_settings({'DISCORD_TOKEN_JOIN': 'dummy', 'GUILD_ID': '1234'}, announce_mode=mode)
         client = self.bot_module.VoiceAnnouncer(settings)
         guild = FakeGuild(1234)
         channel = FakeVoiceChannel(321, guild)
@@ -151,6 +151,14 @@ class VolumeCommandTests(unittest.IsolatedAsyncioTestCase):
             ])
             self.assertEqual(client.tree.remote_guild_commands, set())
             await client.close()
+
+    async def test_distinct_volume_commands_for_two_applications(self):
+        join_client, _, _, _, _ = self.make_client("join")
+        leave_client, _, _, _, _ = self.make_client("leave")
+        self.assertEqual(set(join_client.tree.commands), {"voiceannouncer-volume"})
+        self.assertEqual(set(leave_client.tree.commands), {"voiceannouncer-leave-volume"})
+        # Each process has a separate interaction handler and queue.
+        self.assertIsNot(join_client.pending, leave_client.pending)
 
     async def test_failed_global_sync_preserves_existing_guild_command(self):
         client, _, _, _, _ = self.make_client()
@@ -205,7 +213,7 @@ class VolumeCommandTests(unittest.IsolatedAsyncioTestCase):
 
         member.voice = types.SimpleNamespace(channel=channel)
         client.settings = load_settings({
-            'DISCORD_TOKEN': 'dummy', 'GUILD_ID': '1234',
+            'DISCORD_TOKEN_JOIN': 'dummy', 'GUILD_ID': '1234',
             'VOICE_CHANNEL_IDS': '444',
         })
         await client.handle_adjust_volume(interaction)

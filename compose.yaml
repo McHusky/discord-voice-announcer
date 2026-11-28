@@ -1,3 +1,5 @@
+# Alternative to Unraid's template: one container with two Discord bot identities.
+# Copy .env.example to .env and set your tokens; never commit .env.
 services:
   discord-voice-announcer:
     build: .
@@ -5,14 +7,24 @@ services:
     container_name: discord-voice-announcer
     restart: unless-stopped
     init: true
-    env_file:
-      - .env
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=64m
     logging:
-      driver: "none"
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
+    environment:
+      DISCORD_TOKEN_JOIN: ${DISCORD_TOKEN_JOIN:?Set DISCORD_TOKEN_JOIN in .env}
+      DISCORD_TOKEN_LEAVE: ${DISCORD_TOKEN_LEAVE:?Set DISCORD_TOKEN_LEAVE in .env}
+      GUILD_ID: ${GUILD_ID:?Set GUILD_ID in .env}
+      VOICE_CHANNEL_IDS: ${VOICE_CHANNEL_IDS:-}
+      TTS_VOICE: ${TTS_VOICE:-en-US-JennyNeural}
+      TTS_RATE: ${TTS_RATE:--5%}
+      TTS_TIMEOUT_SECONDS: ${TTS_TIMEOUT_SECONDS:-25}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}

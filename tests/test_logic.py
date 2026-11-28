@@ -23,6 +23,21 @@ class AnnouncementsTest(unittest.TestCase):
         self.assertEqual(plan_channel_events(101, None, False), ())
         self.assertEqual(plan_channel_events(101, 202, False), ((202, "joined"),))
 
+    def test_join_only(self):
+        self.assertEqual(plan_channel_events(None, 202, announce_mode="join"), ((202, "joined"),))
+        self.assertEqual(plan_channel_events(101, None, announce_mode="join"), ())
+        self.assertEqual(plan_channel_events(101, 202, announce_mode="join"), ((202, "joined"),))
+
+    def test_leave_only(self):
+        self.assertEqual(plan_channel_events(None, 202, announce_mode="leave"), ())
+        self.assertEqual(plan_channel_events(101, None, announce_mode="leave"), ((101, "left"),))
+        self.assertEqual(plan_channel_events(101, 202, announce_mode="leave"), ((101, "left"),))
+        self.assertEqual(plan_channel_events(101, None, False, "leave"), ((101, "left"),))
+
+    def test_invalid_mode(self):
+        with self.assertRaises(ValueError):
+            plan_channel_events(None, 1, announce_mode="oops")
+
     def test_no_channel(self):
         self.assertEqual(plan_channel_events(None, None), ())
 
