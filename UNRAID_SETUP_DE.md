@@ -16,7 +16,7 @@ Das Image heisst danach `ghcr.io/mchusky/discord-voice-announcer:latest`.
 ## Schritt 2: Discord
 
 1. Discord Developer Portal oeffnen, Bot erstellen und Token kopieren.
-2. Mit den Rechten **View Channels**, **Connect** und **Speak** einladen. Gegebenenfalls **Use Voice Activity** erteilen.
+2. Mit den Scopes **bot** und **applications.commands** sowie den Rechten **View Channels**, **Connect** und **Speak** einladen. Gegebenenfalls **Use Voice Activity** erteilen.
 3. In Discord den Developer Mode einschalten und die **Server-ID** kopieren.
 4. Es sind keine privilegierten Intents (Message Content, Server Members, Presence) erforderlich.
 
@@ -46,5 +46,23 @@ Danach **Docker > Add Container**, das Template `discord-voice-announcer` auswae
 Einen normalen Voice-Channel betreten: Der Bot verbindet sich, sagt `Max joined the channel.` und verlaesst ihn wieder. Beim Verlassen spielt er entsprechend `Max left the channel.` ab.
 
 Die normale Docker-Logspeicherung ist aus Datenschutzgruenden deaktiviert (wie beim Voice Tracker). Falls es Probleme gibt, in der erweiterten Container-Konfiguration `--log-driver=none` voruebergehend aus `Extra Parameters` entfernen und neu erstellen, danach `docker logs -f discord-voice-announcer` pruefen.
+
+## Individuelle Lautstaerke / Stummschalten mit Slash-Command
+
+Mit **`/voiceannouncer-volume`** kannst du den Bot fuer **90 Sekunden** in deinem Voice-Channel halten, um ihn in Ruhe individuell leiser zu stellen oder zu muten:
+
+1. Betritt einen normalen Voice-Channel, den der Bot ueberwacht.
+2. Schreibe **`/voiceannouncer-volume`** in einen Textkanal auf demselben Discord-Server.
+3. Der Bot tritt deinem Voice-Channel nach eventuell wartenden Ansagen bei und bleibt bis zu **90 Sekunden**.
+4. Klicke im Voice-Channel per Rechtsklick auf **Discord Voice Announcer** und stelle die **Benutzerlautstaerke** ein (z. B. 30 %) oder waehle **Stummschalten**. Auf dem Handy das Bot-Profil lange gedrueckt halten; falls kein Mute vorhanden ist, auf 0 % stellen.
+5. Etwa alle **20 Sekunden** spricht der Bot einen kurzen Testtext. Nach der Einstellzeit verlaesst er den Channel automatisch.
+
+Diese Einstellung betrifft nur **deine** Discord-Wiedergabe. Ein echter `/mute`- oder `/volume`-Befehl, der serverseitig nur eine einzelne Person stummschaltet, ist ueber die Discord-Bot-API nicht moeglich. Auch die nativen Discord-Bei- und Austrittssounds werden dadurch nicht unterdrueckt.
+
+**Hinweise:** Pro Server kann nur eine Einstell-Session gleichzeitig laufen. Pro Nutzer gibt es eine **120-Sekunden-Sperre** zwischen Aufrufen. Waehrend der 90 Sekunden wartet der Bot mit anderen Ansagen, und Ansagen, die laenger als 45 Sekunden in der Warteschlange liegen, werden verworfen. Wenn du deinen Channel verlaesst, endet die Session vorzeitig.
+
+Falls `/voiceannouncer-volume` nicht angezeigt wird, pruefe bei der Bot-Installation die Scopes **`bot`** und **`applications.commands`**, starte den Container neu und kontrolliere, ob `GUILD_ID` stimmt. Gegebenenfalls die Anwendung ueber **Installation** im Discord Developer Portal erneut autorisieren.
+
+**Serverseitiges Stummschalten** ist nicht das Richtige, weil es alle Teilnehmer betrifft.
 
 **Hinweise:** Eine Leave-Ansage im danach leeren Channel hoert niemand. Die Sprachsynthese nutzt den Microsoft-Edge-TTS-Onlinedienst: Anzeigenamen werden an diesen externen Dienst uebertragen, und die Funktion haengt von seiner Verfuegbarkeit ab.

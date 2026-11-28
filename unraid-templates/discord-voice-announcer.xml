@@ -12,7 +12,7 @@
   <ReadMe>https://github.com/McHusky/discord-voice-announcer#readme</ReadMe>
   <Overview>Discord Voice Announcer for Unraid.&#13;
     &#13;
-    Temporarily joins a voice channel when someone enters or leaves, says a short English TTS announcement using a female voice, and disconnects immediately afterwards. No permanent voice connection.&#13;
+    Temporarily joins a voice channel when someone enters or leaves, says a short English TTS announcement using a female voice, and disconnects immediately afterwards. No permanent voice connection. Optional /voiceannouncer-volume command temporarily joins for 90 seconds to let users adjust their individual Discord volume.&#13;
     &#13;
     No inbound ports, appdata volumes or database. Temporary MP3 audio is kept in RAM. No Docker activity logs are stored by default.
   </Overview>
@@ -26,7 +26,7 @@
   <DonateText/>
   <DonateLink/>
   <Requires>1. Create a bot at discord.com/developers/applications.&#13;
-    2. Invite it with View Channels, Connect and Speak permissions. No privileged intents are needed.&#13;
+    2. Invite with bot and applications.commands scopes and View Channels, Connect and Speak permissions. No privileged intents are needed.&#13;
     3. Find your server ID (Discord Developer Mode) and paste it below.&#13;
     4. Configure the masked Discord token and optional voice/channel settings.&#13;
     &#13;

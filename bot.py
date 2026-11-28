@@ -1,4 +1,4 @@
-"""Discord Voice Announcer: temporarily connect, speak, disconnect."""
+"""Discord Voice Announcer: announce join/leave and offer temporary volume setup."""
 
 from __future__ import annotations
 
@@ -7,11 +7,13 @@ import logging
 import os
 import re
 import tempfile
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import discord
 import edge_tts
+from discord import app_commands
 from dotenv import load_dotenv
 
 from config import Settings, load_settings
@@ -19,16 +21,31 @@ from logic import plan_channel_events
 
 LOG = logging.getLogger("voice-announcer")
 
+# A setup session occupies the guild's only bot voice connection. Keep it brief.
+VOLUME_SETUP_SECONDS = 90
+VOLUME_SAMPLE_INTERVAL_SECONDS = 20
+VOLUME_SETUP_COOLDOWN_SECONDS = 120
+# Do not narrate old events after another user has been calibrating the bot.
+MAX_ANNOUNCEMENT_AGE_SECONDS = 45
+VOLUME_TEST_MESSAGE = "This is the Discord Voice Announcer. You can adjust my volume now."
+
 
 @dataclass(frozen=True)
 class Announcement:
     channel_id: int
     display_name: str
     action: str  # "joined" or "left"
+    created_at: float = field(default_factory=time.monotonic)
 
     @property
     def message(self) -> str:
         return f"{self.display_name} {self.action} the channel."
+
+
+@dataclass(frozen=True)
+class VolumeSetup:
+    channel_id: int
+    requester: discord.Member
 
 
 def spoken_name(value: str) -> str:
@@ -46,15 +63,83 @@ class VoiceAnnouncer(discord.Client):
         super().__init__(intents=intents)
         self.settings = settings
         # Discord permits one active voice connection per bot per guild.
-        self.pending: asyncio.Queue[Announcement] = asyncio.Queue(maxsize=100)
+        # A single worker serializes announcements and temporary setup sessions.
+        self.pending: asyncio.Queue[Announcement | VolumeSetup] = asyncio.Queue(maxsize=100)
         self.worker_task: asyncio.Task[None] | None = None
+        self.volume_setup_pending = False
+        self.last_volume_setup_by_user: dict[int, float] = {}
+
+        self.tree = app_commands.CommandTree(self)
+        guild = discord.Object(id=self.settings.guild_id)
+
+        @self.tree.command(
+            name="voiceannouncer-volume",
+            description="Keep the announcer in your voice channel briefly to adjust its volume.",
+            guild=guild,
+        )
+        async def voiceannouncer_volume(interaction: discord.Interaction) -> None:
+            await self.handle_adjust_volume(interaction)
 
     async def setup_hook(self) -> None:
         # Called once, unlike on_ready (may run again after gateway reconnect).
         self.worker_task = asyncio.create_task(self.announcement_worker())
+        try:
+            synced = await self.tree.sync(guild=discord.Object(id=self.settings.guild_id))
+            LOG.info("Registered %d guild slash command(s).", len(synced))
+        except discord.HTTPException:
+            # Keep normal announcements working if application-command setup fails.
+            LOG.exception("Could not register /voiceannouncer-volume. Check the application's install scopes.")
 
     async def on_ready(self) -> None:
         LOG.info("Connected to Discord; configured guild ID: %s", self.settings.guild_id)
+
+    async def handle_adjust_volume(self, interaction: discord.Interaction) -> None:
+        guild = interaction.guild
+        if guild is None or guild.id != self.settings.guild_id:
+            await interaction.response.send_message("Dieser Befehl funktioniert nur auf dem eingerichteten Server.", ephemeral=True)
+            return
+
+        member = interaction.user
+        if not isinstance(member, discord.Member):
+            await interaction.response.send_message("Ich konnte deine Mitgliedschaft nicht ermitteln.", ephemeral=True)
+            return
+        member_voice = member.voice
+        channel = member_voice.channel if member_voice is not None else None
+        if not isinstance(channel, discord.VoiceChannel):
+            await interaction.response.send_message("Bitte betritt zuerst einen normalen Voice-Channel.", ephemeral=True)
+            return
+        if self.settings.channel_ids and channel.id not in self.settings.channel_ids:
+            await interaction.response.send_message("Dieser Voice-Channel ist für den Bot nicht freigegeben.", ephemeral=True)
+            return
+        if not self.can_speak_in(channel):
+            await interaction.response.send_message("Mir fehlen in diesem Voice-Channel die Rechte zum Verbinden oder Sprechen.", ephemeral=True)
+            return
+
+        now = time.monotonic()
+        last_setup = self.last_volume_setup_by_user.get(member.id)
+        if last_setup is not None and now - last_setup < VOLUME_SETUP_COOLDOWN_SECONDS:
+            wait = int(VOLUME_SETUP_COOLDOWN_SECONDS - (now - last_setup)) + 1
+            await interaction.response.send_message(f"Du kannst den Befehl in {wait} Sekunden erneut verwenden.", ephemeral=True)
+            return
+        if self.volume_setup_pending:
+            await interaction.response.send_message("Es läuft bereits eine Lautstärke-Einstellung. Bitte versuche es danach erneut.", ephemeral=True)
+            return
+        if self.pending.full():
+            await interaction.response.send_message("Der Bot ist gerade ausgelastet. Bitte versuche es erneut.", ephemeral=True)
+            return
+
+        # No await between checking and setting this flag, so two commands cannot
+        # enqueue overlapping voice setup sessions on this event loop.
+        self.volume_setup_pending = True
+        self.last_volume_setup_by_user[member.id] = now
+        self.pending.put_nowait(VolumeSetup(channel.id, member))
+        await interaction.response.send_message(
+            "Ich komme nach den bereits wartenden Ansagen für **90 Sekunden** in deinen Voice-Channel. "
+            "Klicke dann mit rechts auf mich und stelle **Benutzerlautstärke** ein oder wähle **Stummschalten**. "
+            "Zur Kontrolle spiele ich etwa alle 20 Sekunden eine kurze Testansage. "
+            "Deine Einstellung betrifft nur dich, nicht die anderen Zuhörer.",
+            ephemeral=True,
+        )
 
     async def on_voice_state_update(
         self,
@@ -86,84 +171,133 @@ class VoiceAnnouncer(discord.Client):
         while True:
             entry = await self.pending.get()
             try:
-                await self.announce(entry)
+                if isinstance(entry, VolumeSetup):
+                    await self.run_volume_setup(entry)
+                elif time.monotonic() - entry.created_at > MAX_ANNOUNCEMENT_AGE_SECONDS:
+                    LOG.debug("Skipped outdated announcement for channel ID %s.", entry.channel_id)
+                else:
+                    await self.announce(entry)
             except asyncio.CancelledError:
                 raise
             except Exception:
-                LOG.exception("Announcement failed for channel ID %s.", entry.channel_id)
+                LOG.exception("Voice action failed for channel ID %s.", entry.channel_id)
             finally:
+                if isinstance(entry, VolumeSetup):
+                    self.volume_setup_pending = False
                 self.pending.task_done()
+
+    @staticmethod
+    def can_speak_in(channel: discord.VoiceChannel) -> bool:
+        me = channel.guild.me
+        if me is None:
+            return False
+        permissions = channel.permissions_for(me)
+        return permissions.view_channel and permissions.connect and permissions.speak
+
+    async def prepare_audio(self, message: str, path: Path) -> None:
+        # Generate speech before connecting. /tmp is an in-memory tmpfs on Unraid.
+        await asyncio.wait_for(
+            edge_tts.Communicate(
+                message,
+                voice=self.settings.voice,
+                rate=self.settings.rate,
+            ).save(str(path)),
+            timeout=self.settings.tts_timeout,
+        )
+
+    async def connect_voice(self, channel: discord.VoiceChannel) -> discord.VoiceClient:
+        # Recover from a stale/disconnected session before connecting elsewhere.
+        existing = channel.guild.voice_client
+        if existing is not None:
+            await existing.disconnect(force=True)
+        connected = await channel.connect(
+            timeout=25.0,
+            reconnect=False,
+            self_deaf=True,  # The bot does not listen to voice audio.
+        )
+        await asyncio.sleep(0.35)
+        return connected
+
+    @staticmethod
+    async def play_audio(client: discord.VoiceClient, audio_path: Path) -> None:
+        loop = asyncio.get_running_loop()
+        finished: asyncio.Future[None] = loop.create_future()
+
+        def after_playback(error: Exception | None) -> None:
+            # discord.py runs the callback on the player thread.
+            def finish() -> None:
+                if finished.done():
+                    return
+                if error is None:
+                    finished.set_result(None)
+                else:
+                    finished.set_exception(error)
+
+            loop.call_soon_threadsafe(finish)
+
+        client.play(discord.FFmpegPCMAudio(str(audio_path)), after=after_playback)
+        await asyncio.wait_for(finished, timeout=45.0)
+
+    @staticmethod
+    async def disconnect_voice(channel: discord.VoiceChannel, client: discord.VoiceClient | None) -> None:
+        current = client or channel.guild.voice_client
+        if current is not None:
+            try:
+                if current.is_playing():
+                    current.stop()
+                await current.disconnect(force=True)
+            except Exception:
+                LOG.exception("Could not cleanly disconnect from voice channel ID %s.", channel.id)
 
     async def announce(self, entry: Announcement) -> None:
         channel = self.get_channel(entry.channel_id)
         if not isinstance(channel, discord.VoiceChannel):
             LOG.warning("Voice channel no longer exists; event skipped.")
             return
+        if not self.can_speak_in(channel):
+            LOG.warning("Missing View Channel, Connect or Speak permission in channel ID %s.", channel.id)
+            return
 
-        me = channel.guild.me
-        if me is not None:
-            permissions = channel.permissions_for(me)
-            if not (permissions.view_channel and permissions.connect and permissions.speak):
-                LOG.warning("Missing View Channel, Connect or Speak permission in channel ID %s.", channel.id)
-                return
-
-        # Generate speech before joining. /tmp is an in-memory tmpfs on Unraid.
         with tempfile.TemporaryDirectory(prefix="voice-announcer-") as temp_dir:
             audio_path = Path(temp_dir) / "announcement.mp3"
-            await asyncio.wait_for(
-                edge_tts.Communicate(
-                    entry.message,
-                    voice=self.settings.voice,
-                    rate=self.settings.rate,
-                ).save(str(audio_path)),
-                timeout=self.settings.tts_timeout,
-            )
-
+            await self.prepare_audio(entry.message, audio_path)
             voice_client: discord.VoiceClient | None = None
             try:
-                # Recover from a stale/disconnected voice session.
-                existing = channel.guild.voice_client
-                if existing is not None:
-                    await existing.disconnect(force=True)
-
-                voice_client = await channel.connect(
-                    timeout=25.0,
-                    reconnect=False,
-                    self_deaf=True,  # The bot does not listen to voice audio.
-                )
-                await asyncio.sleep(0.35)
-
-                loop = asyncio.get_running_loop()
-                finished: asyncio.Future[None] = loop.create_future()
-
-                def after_playback(error: Exception | None) -> None:
-                    # discord.py runs the callback on the player thread.
-                    def finish() -> None:
-                        if finished.done():
-                            return
-                        if error is None:
-                            finished.set_result(None)
-                        else:
-                            finished.set_exception(error)
-
-                    loop.call_soon_threadsafe(finish)
-
-                voice_client.play(
-                    discord.FFmpegPCMAudio(str(audio_path)),
-                    after=after_playback,
-                )
-                await asyncio.wait_for(finished, timeout=45.0)
+                voice_client = await self.connect_voice(channel)
+                await self.play_audio(voice_client, audio_path)
                 LOG.debug("Announcement played in channel ID %s.", channel.id)
             finally:
-                # Even if connect/playback fails, leave the voice channel.
-                client = voice_client or channel.guild.voice_client
-                if client is not None:
-                    try:
-                        if client.is_playing():
-                            client.stop()
-                        await client.disconnect(force=True)
-                    except Exception:
-                        LOG.exception("Could not cleanly disconnect from voice channel ID %s.", channel.id)
+                await self.disconnect_voice(channel, voice_client)
+
+    async def run_volume_setup(self, request: VolumeSetup) -> None:
+        channel = self.get_channel(request.channel_id)
+        if not isinstance(channel, discord.VoiceChannel) or not self.can_speak_in(channel):
+            LOG.warning("Volume setup channel missing or inaccessible; request skipped.")
+            return
+
+        # Don't jump into an unrelated or now-empty channel if the requester moved.
+        member = request.requester
+        if member.voice is None or member.voice.channel != channel:
+            LOG.info("Volume setup requester moved out of channel; request skipped.")
+            return
+
+        with tempfile.TemporaryDirectory(prefix="voice-volume-setup-") as temp_dir:
+            audio_path = Path(temp_dir) / "test.mp3"
+            await self.prepare_audio(VOLUME_TEST_MESSAGE, audio_path)
+            voice_client: discord.VoiceClient | None = None
+            try:
+                voice_client = await self.connect_voice(channel)
+                end_time = time.monotonic() + VOLUME_SETUP_SECONDS
+                while time.monotonic() < end_time:
+                    # The user can right-click the bot between these samples.
+                    if member.voice is None or member.voice.channel != channel:
+                        break
+                    await self.play_audio(voice_client, audio_path)
+                    remaining = end_time - time.monotonic()
+                    if remaining > 0:
+                        await asyncio.sleep(min(VOLUME_SAMPLE_INTERVAL_SECONDS, remaining))
+            finally:
+                await self.disconnect_voice(channel, voice_client)
 
     async def close(self) -> None:
         if self.worker_task is not None:

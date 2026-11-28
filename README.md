@@ -21,7 +21,8 @@ The bot listens for voice-state changes, briefly joins the affected channel, pla
 - Female English voice by default: **Microsoft Jenny Neural** (`en-US-JennyNeural`)
 - Sequential announcement queue to handle events across multiple voice channels
 - Optional voice-channel allowlist and leave-announcement toggle
-- No slash commands, inbound ports, database or persistent voice connection
+- Optional `/voiceannouncer-volume` slash command for convenient personal volume/mute setup
+- No inbound ports, database or persistent voice connection
 - Unraid Docker template and automated GHCR image builds via GitHub Actions
 
 ---
@@ -71,6 +72,7 @@ Go to **Installation** (or **OAuth2 → URL Generator**).
 **Scope**
 
 - `bot`
+- `applications.commands` (slash commands; often included automatically with `bot`)
 
 **Bot Permissions**
 
@@ -185,7 +187,7 @@ Max joined the channel.
 Max left the channel.
 ```
 
-The bot generates the short audio clip first, enters the voice channel to play it and disconnects immediately afterwards. It works through one announcement at a time because Discord allows only one active voice connection per bot per server. Multiple events may therefore be announced with a delay.
+The bot generates the short audio clip first, enters the voice channel to play it and disconnects immediately afterwards. It works through one voice action at a time because Discord allows only one active voice connection per bot per server. Multiple events may therefore be announced with a delay. Announcements queued for more than 45 seconds are discarded as stale (for example, during volume setup).
 
 **Notes:**
 
@@ -193,6 +195,30 @@ The bot generates the short audio clip first, enters the voice channel to play i
 - The bot ignores other bots, Stage channels and changes such as mute/deafen/video toggles.
 - Each temporary bot connection can trigger Discord's normal join/leave sounds for listeners; the bot cannot disable those sounds on their behalf.
 - If a voice channel is full or its permissions deny access, an announcement may be skipped.
+
+---
+
+# 🔊 Personal Volume and Mute (Discord)
+
+Use the **`/voiceannouncer-volume`** slash command so that the bot stays visible long enough to configure its **individual user volume** in your Discord client.
+
+1. Join a normal voice channel that the announcer monitors.
+2. In any text channel on the server, type **`/voiceannouncer-volume`** and submit the command.
+3. After pending announcements finish, the bot joins your voice channel for **90 seconds**.
+4. Right-click **Discord Voice Announcer** in the voice participant list. Set **User Volume** (for example, **30%**) or choose **Mute**. On mobile, long-press the bot's profile and adjust its volume (set to **0%** if there is no individual mute option).
+5. The bot plays a brief English test sentence about every **20 seconds** so you can hear the result. It disconnects automatically when the setup time expires.
+
+**This is a personal Discord setting.** Only you hear the changed volume; everyone else continues to hear the announcer at their own chosen level. The bot **cannot implement a true `/mute` or `/volume` command that changes just one listener's audio**: individual playback controls are managed by each Discord client, not by the bot API.
+
+**Limits:** One volume-setup session may run or wait at a time, and a user can start a new session at most once every **120 seconds**. Since Discord allows only one voice connection per bot per server, join/leave announcements from other channels wait during the 90-second setup period; events older than 45 seconds are skipped. If you leave the channel, setup ends early. The bot's join and leave may still trigger Discord's normal notification sounds; changing the bot's volume does not silence those client notification sounds.
+
+### If the slash command is missing
+
+- Confirm the bot was installed with the `bot` and `applications.commands` scopes. If in doubt, re-authorize the application via the Discord Developer Portal's **Installation** page.
+- Restart the container so the bot can register the guild command. It is registered at startup and should appear shortly thereafter.
+- Verify `GUILD_ID` is the server where you run the command, and refresh the Discord client if necessary.
+
+**Do not use Server Mute:** that is a moderator action affecting everyone, not a personal preference.
 
 ---
 
