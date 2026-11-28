@@ -1,0 +1,18 @@
+services:
+  discord-voice-announcer:
+    build: .
+    image: discord-voice-announcer:local
+    container_name: discord-voice-announcer
+    restart: unless-stopped
+    init: true
+    env_file:
+      - .env
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    logging:
+      driver: "none"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true

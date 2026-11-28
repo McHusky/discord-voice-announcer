@@ -1,0 +1,8 @@
+# Install the Discord base package with explicit voice dependencies.
+# discord.py[voice]==2.7.1 pins PyNaCl<1.6; PyNaCl 1.6.2 contains
+# the upstream libsodium fix for CVE-2025-69277.
+discord.py==2.7.1
+PyNaCl==1.6.2
+davey==0.1.4
+edge-tts==7.3.1
+python-dotenv==1.2.1
