@@ -17,9 +17,11 @@ Two independent Discord bots, **VoiceAnnouncer (join)** and **VoiceAnnouncer (le
 ## Features
 
 - **Join bot:** `Max joined the channel.`
-- **Leave bot:** `Max left the channel.`
-- **Parallel playback:** one bot can announce a leave in channel A while the other announces a join in channel B.
-- **Channel moves:** one leave in the old channel and one join in the new channel.
+- **Leave bot (disconnect):** `Max left the channel.`
+- **Leave bot (channel switch):** `Max switched to channel Gaming.` — announced in the **previous** channel.
+- **Join bot (channel switch):** `Max joined the channel.` — announced in the **destination** channel.
+- **Parallel playback:** the leave and join bots can announce the same move concurrently in two different channels.
+- **Private destinations:** if the destination channel is restricted or outside the configured allowlist, the leave bot says `Max switched to another channel.` without revealing its name.
 - **No loops:** bot accounts, including the announcers themselves, are ignored.
 - **Short voice presence:** bots join, speak and disconnect; they do not remain in channels permanently.
 - **Separate work queues:** events for each bot are serialized for that bot alone, while the two bots can operate concurrently.
@@ -28,7 +30,7 @@ Two independent Discord bots, **VoiceAnnouncer (join)** and **VoiceAnnouncer (le
 - **Optional channel allowlist:** restrict monitoring to selected normal voice channels.
 - **No privileged gateway intents** required; no access to voice recordings.
 
-> **Limitations:** Discord's native bot join/leave sounds cannot be suppressed by this application. The leave bot may announce in an empty channel when the last human leaves (nobody will hear it). Each bot can connect to only one voice channel at a time **per guild**. The other bot remains free to work simultaneously.
+> **Limitations:** Discord's native bot join/leave sounds cannot be suppressed by this application. The leave bot may announce in an empty channel when the last human leaves or moves away (nobody will hear it). Each bot can connect to only one voice channel at a time **per guild**. The other bot remains free to work simultaneously.
 
 ---
 
@@ -79,15 +81,15 @@ The workflow requires GitHub Actions enabled and `GITHUB_TOKEN` package write pe
 **Stop and remove all OLD Voice Announcer containers** (the previous join and leave deployments) first. Do **not** remove the two Discord applications from your Discord server.
 
 1. Open an **Unraid Terminal**.
-2. Install the new user template **after the updated file is on GitHub**:
+2. Install the *initial* user template **after the updated file is on GitHub**:
 
    ```bash
    mkdir -p /boot/config/plugins/dockerMan/templates-user
-   wget -O /boot/config/plugins/dockerMan/templates-user/my-discord-voice-announcer.xml \
+   wget -O /boot/config/plugins/dockerMan/templates-user/discord-voice-announcer-template.xml \
      https://raw.githubusercontent.com/McHusky/discord-voice-announcer/main/unraid-templates/discord-voice-announcer.xml
    ```
 
-3. In **Unraid → Docker → Add Container**, select the **discord-voice-announcer** user template (it may appear with a `my-` prefix). Check that it has **both token fields**; do not select an old single-bot template.
+3. In **Unraid → Docker → Add Container**, select the **discord-voice-announcer** user template. Check that it has **both token fields**; do not select an old single-bot template. Unraid saves the installed container's configuration separately as `my-discord-voice-announcer.xml`. Avoid overwriting this `my-` file with a downloaded template: it may contain your tokens and other settings.
 4. Enter **both distinct tokens** and the server ID:
 
    | Variable | Value |
@@ -103,9 +105,13 @@ The workflow requires GitHub Actions enabled and `GITHUB_TOKEN` package write pe
 
 5. Leave the network type as **bridge**; no port mappings or appdata paths are needed. Choose **Apply** to pull and launch the image.
 6. Verify that **both** Discord bot accounts show as online. Open the Unraid container log; look for both `mode=join` and `mode=leave` startup messages. Logs are locally rotated at 10 MB × 3 files.
-7. Test a join, a leave, a move between channels and `/voiceannouncer-volume` in a regular voice channel. The joined and left announcements should be played by separate bot identities.
+7. Test a join, a disconnect, a move between two voice channels and `/voiceannouncer-volume`. On a move, the leave bot should say `Max switched to channel Gaming.` in the **old** channel, while the join bot says `Max joined the channel.` in the **new** channel.
 
 **Important:** Each token must appear in **one running container only**. Never restart the old separate leave container while the new paired instance uses that token.
+
+### Updating an existing Unraid installation
+
+For code updates such as channel-switch announcements, **do not download or replace your Unraid XML**. Push the changed repository files to GitHub, wait for the GHCR image build, then use **Force Update** on the existing container. Your stored `DISCORD_TOKEN_JOIN`, `DISCORD_TOKEN_LEAVE` and `GUILD_ID` remain unchanged. Unraid may cache the original installation template path; this is separate from the running bot and must not be fixed by overwriting `my-discord-voice-announcer.xml`.
 
 For additional step-by-step guidance in German, see [UNRAID_SETUP_DE.md](UNRAID_SETUP_DE.md).
 
@@ -157,7 +163,7 @@ docker logs --tail 100 discord-voice-announcer
 ## Security and privacy
 
 - Discord tokens are secrets. The XML masks them in Unraid's editor; they still exist in Docker container configuration, accessible to administrators. Never include tokens in logs or issues.
-- User **display names** in announcements are sent to an external Microsoft Edge TTS service. This is an online, unofficial TTS endpoint and may change or become unavailable.
+- User **display names** and, for switches, the names of **public destination voice channels** are sent to an external Microsoft Edge TTS service. Restricted/unmonitored channel names are not read aloud. This is an online, unofficial TTS endpoint and may change or become unavailable.
 - No incoming network ports, database, persistent volume, recorded voice or message-content access.
 - Runtime: unprivileged container user, read-only root filesystem, temporary audio in `/tmp` tmpfs, limited container logs.
 

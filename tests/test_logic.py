@@ -13,7 +13,7 @@ class AnnouncementsTest(unittest.TestCase):
     def test_move(self):
         self.assertEqual(
             plan_channel_events(101, 202),
-            ((101, "left"), (202, "joined")),
+            ((101, "switched"), (202, "joined")),
         )
 
     def test_mute_and_deafen_change(self):
@@ -31,7 +31,7 @@ class AnnouncementsTest(unittest.TestCase):
     def test_leave_only(self):
         self.assertEqual(plan_channel_events(None, 202, announce_mode="leave"), ())
         self.assertEqual(plan_channel_events(101, None, announce_mode="leave"), ((101, "left"),))
-        self.assertEqual(plan_channel_events(101, 202, announce_mode="leave"), ((101, "left"),))
+        self.assertEqual(plan_channel_events(101, 202, announce_mode="leave"), ((101, "switched"),))
         self.assertEqual(plan_channel_events(101, None, False, "leave"), ((101, "left"),))
 
     def test_invalid_mode(self):

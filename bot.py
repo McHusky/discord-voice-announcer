@@ -38,11 +38,17 @@ PAIR_CONNECT_WAIT_SECONDS = 25
 class Announcement:
     channel_id: int
     display_name: str
-    action: str  # "joined" or "left"
+    action: str  # "joined", "left" or "switched"
     created_at: float = field(default_factory=time.monotonic)
+    destination_name: str | None = None
 
     @property
     def message(self) -> str:
+        if self.action == "switched":
+            if self.destination_name:
+                return f"{self.display_name} switched to channel {self.destination_name}."
+            # A destination name may be hidden due to permissions or allowlists.
+            return f"{self.display_name} switched to another channel."
         return f"{self.display_name} {self.action} the channel."
 
 
@@ -92,10 +98,26 @@ class VolumeSetup:
     paired: PairedVolumeSession | None = None
 
 
-def spoken_name(value: str) -> str:
-    """Prevent multiline/very long nicknames from creating lengthy audio."""
+def spoken_name(value: str, *, fallback: str = "Someone") -> str:
+    """Prevent multiline/very long names from creating lengthy audio."""
     cleaned = re.sub(r"[\r\n\t<>]", " ", value)
-    return " ".join(cleaned.split())[:64].strip(" .") or "Someone"
+    return " ".join(cleaned.split())[:64].strip(" .") or fallback
+
+
+def public_destination_name(channel: discord.VoiceChannel) -> str | None:
+    """Avoid speaking the names of restricted destination channels aloud.
+
+    If the destination isn't generally visible to the guild, announcing its
+    name in the previous channel could disclose private channel information.
+    A role/member-specific deny also makes it unsafe to assume all listeners
+    in the old channel can view it. Prefer a generic switch announcement.
+    """
+    everyone = channel.guild.default_role
+    if not channel.permissions_for(everyone).view_channel:
+        return None
+    if any(overwrite.view_channel is False for overwrite in channel.overwrites.values()):
+        return None
+    return spoken_name(channel.name, fallback="") or None
 
 
 class VoiceAnnouncer(discord.Client):
@@ -266,7 +288,7 @@ class VoiceAnnouncer(discord.Client):
         )
 
         for channel_id, action in events:
-            channel = before.channel if action == "left" else after.channel
+            channel = before.channel if action in {"left", "switched"} else after.channel
             if not isinstance(channel, discord.VoiceChannel):
                 # Ignore stages and any other non-voice channel type.
                 continue
@@ -275,8 +297,21 @@ class VoiceAnnouncer(discord.Client):
             if self.pending.full():
                 LOG.warning("Announcement queue is full; event dropped.")
                 continue
+
+            destination_name = None
+            if action == "switched":
+                if not isinstance(after.channel, discord.VoiceChannel):
+                    # Switching to a Stage Channel isn't handled as a normal
+                    # voice-channel move, so keep the old departure announcement.
+                    action = "left"
+                elif not self.settings.channel_ids or after.channel.id in self.settings.channel_ids:
+                    destination_name = public_destination_name(after.channel)
+
             # Do not log or store names beyond the short in-memory queue.
-            self.pending.put_nowait(Announcement(channel_id, spoken_name(member.display_name), action))
+            self.pending.put_nowait(Announcement(
+                channel_id, spoken_name(member.display_name), action,
+                destination_name=destination_name,
+            ))
 
     async def announcement_worker(self) -> None:
         while True:

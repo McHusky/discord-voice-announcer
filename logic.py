@@ -12,8 +12,8 @@ def plan_channel_events(
     """Return (channel ID, verb) pairs in the order they should be announced.
 
     Mute/deafen/video changes do not change the channel and should not trigger audio.
-    Moves produce a leave event in the old channel and a join event in the new one.
-    Modes join/leave isolate separate bot tokens. Mode both retains legacy behavior.
+    Moves produce a switch event in the old channel and a join event in the new one.
+    Modes join/leave isolate separate bot tokens. Mode both is for compatibility.
     """
     if announce_mode not in {"join", "leave", "both"}:
         raise ValueError("announce_mode must be join, leave or both")
@@ -24,7 +24,8 @@ def plan_channel_events(
     if previous_channel_id is not None and announce_mode in {"leave", "both"}:
         # ANNOUNCE_LEAVES is a legacy option only for mode=both.
         if announce_mode == "leave" or announce_leaves:
-            events.append((previous_channel_id, "left"))
+            action = "switched" if current_channel_id is not None else "left"
+            events.append((previous_channel_id, action))
     if current_channel_id is not None and announce_mode in {"join", "both"}:
         events.append((current_channel_id, "joined"))
     return tuple(events)

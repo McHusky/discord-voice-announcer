@@ -18,12 +18,16 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class FakeVoiceChannel:
-    def __init__(self, channel_id, guild):
+    def __init__(self, channel_id, guild, name=None, *, public=True, has_view_deny=False):
         self.id = channel_id
         self.guild = guild
+        self.name = name or f"Voice {channel_id}"
+        self.public = public
+        self.overwrites = {"restricted-role": types.SimpleNamespace(view_channel=False)} if has_view_deny else {}
 
     def permissions_for(self, member):
-        return types.SimpleNamespace(view_channel=True, connect=True, speak=True)
+        view = self.public if member is self.guild.default_role else True
+        return types.SimpleNamespace(view_channel=view, connect=True, speak=True)
 
 
 class FakeMember:
@@ -36,6 +40,7 @@ class FakeGuild:
     def __init__(self, guild_id):
         self.id = guild_id
         self.me = object()
+        self.default_role = object()
 
 
 class FakeCommandTree:
