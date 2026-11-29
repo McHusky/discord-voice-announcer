@@ -21,7 +21,7 @@ Two independent Discord bots, **VoiceAnnouncer (join)** and **VoiceAnnouncer (le
 - **Leave bot (channel switch):** `Max switched to channel Gaming.` — announced in the **previous** channel.
 - **Join bot (channel switch):** `Max joined the channel.` — announced in the **destination** channel.
 - **Parallel playback:** the leave and join bots can announce the same move concurrently in two different channels.
-- **Private destinations:** if the destination channel is restricted or outside the configured allowlist, the leave bot says `Max switched to another channel.` without revealing its name.
+- **All destination names:** the leave bot announces the actual destination voice channel name, **even if that channel is private, permission-restricted, or outside `VOICE_CHANNEL_IDS`**. The allowlist still controls where an announcement is played (the previous channel), not whether the destination is named.
 - **No loops:** bot accounts, including the announcers themselves, are ignored.
 - **Short voice presence:** bots join, speak and disconnect; they do not remain in channels permanently.
 - **Separate work queues:** events for each bot are serialized for that bot alone, while the two bots can operate concurrently.
@@ -105,7 +105,7 @@ The workflow requires GitHub Actions enabled and `GITHUB_TOKEN` package write pe
 
 5. Leave the network type as **bridge**; no port mappings or appdata paths are needed. Choose **Apply** to pull and launch the image.
 6. Verify that **both** Discord bot accounts show as online. Open the Unraid container log; look for both `mode=join` and `mode=leave` startup messages. Logs are locally rotated at 10 MB × 3 files.
-7. Test a join, a disconnect, a move between two voice channels and `/voiceannouncer-volume`. On a move, the leave bot should say `Max switched to channel Gaming.` in the **old** channel, while the join bot says `Max joined the channel.` in the **new** channel.
+7. Test a join, a disconnect, a move between two voice channels (including a **private** destination) and `/voiceannouncer-volume`. On a move, the leave bot should say `Max switched to channel Gaming.` (or the actual private channel name) in the **old** channel, while the join bot says `Max joined the channel.` in the **new** channel if that channel is monitored and accessible.
 
 **Important:** Each token must appear in **one running container only**. Never restart the old separate leave container while the new paired instance uses that token.
 
@@ -163,7 +163,7 @@ docker logs --tail 100 discord-voice-announcer
 ## Security and privacy
 
 - Discord tokens are secrets. The XML masks them in Unraid's editor; they still exist in Docker container configuration, accessible to administrators. Never include tokens in logs or issues.
-- User **display names** and, for switches, the names of **public destination voice channels** are sent to an external Microsoft Edge TTS service. Restricted/unmonitored channel names are not read aloud. This is an online, unofficial TTS endpoint and may change or become unavailable.
+- User **display names** and, for switches, the names of **all destination voice channels (including private/restricted channels)** are sent to an external Microsoft Edge TTS service. A destination name can also be heard by listeners in the previous channel who would not otherwise be able to view the destination. This is intentional for this server; ensure members are informed. Edge TTS uses an online, unofficial endpoint that may change or become unavailable.
 - No incoming network ports, database, persistent volume, recorded voice or message-content access.
 - Runtime: unprivileged container user, read-only root filesystem, temporary audio in `/tmp` tmpfs, limited container logs.
 

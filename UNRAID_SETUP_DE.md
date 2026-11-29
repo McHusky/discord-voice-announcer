@@ -7,7 +7,7 @@ Diese Anleitung richtet sich an die **Neuinstallation nach dem Löschen der bish
 | VoiceAnnouncer (join) | `Max joined the channel.` | `DISCORD_TOKEN_JOIN` |
 | VoiceAnnouncer (leave) | `Max left the channel.` / `Max switched to channel Gaming.` | `DISCORD_TOKEN_LEAVE` |
 
-Wenn Max von Channel A nach Gaming wechselt, sagt der **Leave-Bot in A** `Max switched to channel Gaming.`, während der **Join-Bot in Gaming** `Max joined the channel.` sagt. Wenn Max Discord-Voice dagegen ganz verlässt, bleibt die Ansage `Max left the channel.`. Die Namen privater oder nicht überwachter Ziel-Channels werden nicht genannt; dann heißt es `Max switched to another channel.`.
+Wenn Max von Channel A nach Gaming wechselt, sagt der **Leave-Bot in A** `Max switched to channel Gaming.`, während der **Join-Bot in Gaming** `Max joined the channel.` sagt. Wenn Max Discord-Voice dagegen ganz verlässt, bleibt die Ansage `Max left the channel.`. Auch bei **privaten, eingeschränkten oder nicht überwachten Ziel-Channels** wird der tatsächliche Channel-Name angesagt. Voraussetzung ist, dass Discord dem Bot den Ziel-Channel im Voice-State-Event bereitstellt.
 
 Beide Bots können gleichzeitig in **unterschiedlichen Channels** sprechen. Beim Befehl `/voiceannouncer-volume` treten beide für 90 Sekunden **demselben** Voice-Channel bei und spielen abwechselnd englische Testansagen, damit Nutzer die Lautstärke beider Bots individuell einstellen können.
 
@@ -77,7 +77,7 @@ Klicke **Apply**, um das GHCR-Image herunterzuladen und den Container zu starten
 2. Du solltest innerhalb der Startmeldungen **zwei** Einträge für `mode=join` und `mode=leave` sehen. Beide Bots sollten in Discord **online** sein.
 3. Betritt einen Voice-Channel: **VoiceAnnouncer (join)** sagt `Max joined the channel.`.
 4. Verlasse einen Channel, in dem noch andere Menschen sind: **VoiceAnnouncer (leave)** sagt `Max left the channel.`.
-5. Wechsle von Channel A nach Gaming: Der Leave-Bot sagt **in A** `Max switched to channel Gaming.`, während der Join-Bot **in Gaming** `Max joined the channel.` sagt. Bei privaten/nicht überwachten Ziel-Channels sagt der Leave-Bot nur `Max switched to another channel.`.
+5. Wechsle von Channel A nach Gaming: Der Leave-Bot sagt **in A** `Max switched to channel Gaming.`, während der Join-Bot **in Gaming** `Max joined the channel.` sagt. Auch bei privaten/nicht überwachten Ziel-Channels sagt der Leave-Bot den tatsächlichen Zielnamen an.
 6. Führe im Text-Channel `/voiceannouncer-volume` aus, während du in einem Voice-Channel bist. Nach der Warteschlange kommen **beide Bots** gemeinsam für 90 Sekunden, spielen abwechselnd kurze Testansagen und verlassen den Channel anschließend wieder.
 
 ## Bestehenden Container aktualisieren (ohne Neuinstallation)
@@ -99,4 +99,4 @@ docker logs --tail 100 discord-voice-announcer
 - **Zusätzliche Beitrittsgeräusche:** Diese sind Discord-eigene Sounds und lassen sich nicht per Bot unterdrücken.
 - **Austritt der letzten Person:** Niemand kann eine Leave-Ansage hören, wenn kein Nutzer mehr im Channel ist.
 
-**Datenschutz:** Die angesagten Discord-Anzeigenamen und bei einem Wechsel auch der Name des öffentlich sichtbaren Ziel-Channels werden für die Sprachsynthese an einen externen Microsoft-Sprachdienst übertragen. Es findet keine Aufnahme der Sprachgespräche statt.
+**Datenschutz:** Die angesagten Discord-Anzeigenamen und bei einem Wechsel **auch die Namen privater bzw. eingeschränkter Ziel-Channels** werden für die Sprachsynthese an einen externen Microsoft-Sprachdienst übertragen. Personen im alten Channel können Ziel-Channel-Namen hören, die sie selbst nicht sehen dürfen. Das ist in diesem Setup bewusst so konfiguriert; informiere die Server-Mitglieder entsprechend. Es findet keine Aufnahme der Sprachgespräche statt.

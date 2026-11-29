@@ -63,7 +63,7 @@ class SplitEventsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(announcement.message, "Max switched to channel Chill Room.")
         self.assertTrue(leave.pending.empty())
 
-    async def test_private_destination_name_is_not_disclosed(self):
+    async def test_private_destination_name_is_announced(self):
         leave = self.bot("leave")
         guild = FakeGuild(9876)
         old = FakeVoiceChannel(101, guild, "General")
@@ -76,9 +76,9 @@ class SplitEventsTests(unittest.IsolatedAsyncioTestCase):
                 user, types.SimpleNamespace(channel=old), types.SimpleNamespace(channel=dest)
             )
             announcement = leave.pending.get_nowait()
-            self.assertEqual(announcement.message, "Max switched to another channel.")
+            self.assertEqual(announcement.message, "Max switched to channel Secret.")
 
-    async def test_unmonitored_destination_is_not_named(self):
+    async def test_unmonitored_destination_is_still_named(self):
         leave = self.bot("leave")
         leave.settings = load_settings({
             "DISCORD_TOKEN_JOIN": "fake-leave", "GUILD_ID": "9876",
@@ -91,7 +91,7 @@ class SplitEventsTests(unittest.IsolatedAsyncioTestCase):
         await leave.on_voice_state_update(
             user, types.SimpleNamespace(channel=old), types.SimpleNamespace(channel=dest)
         )
-        self.assertEqual(leave.pending.get_nowait().message, "Max switched to another channel.")
+        self.assertEqual(leave.pending.get_nowait().message, "Max switched to channel Unmonitored.")
 
     async def test_move_to_stage_channel_still_announces_a_leave(self):
         leave = self.bot("leave")
