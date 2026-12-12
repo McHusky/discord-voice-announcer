@@ -9,6 +9,7 @@ import re
 import tempfile
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 import discord
@@ -18,6 +19,7 @@ from dotenv import load_dotenv
 
 from config import Settings, load_paired_settings
 from logic import plan_channel_events
+from move_audit import MoveAuditMatcher, MoveAuditRecord, VoiceSwitch
 
 LOG = logging.getLogger("voice-announcer")
 
@@ -32,18 +34,26 @@ JOIN_VOLUME_TEST_MESSAGE = "This is the join announcer. Adjust my volume now."
 LEAVE_VOLUME_TEST_MESSAGE = "This is the leave announcer. Adjust my volume now."
 PAIR_QUEUE_WAIT_SECONDS = 120
 PAIR_CONNECT_WAIT_SECONDS = 25
+# Allow Discord to publish audit records before we correlate voice events.
+MOVE_AUDIT_FIRST_CHECK_SECONDS = 1.6
+MOVE_AUDIT_RETRY_SECONDS = 1.4
+MOVE_AUDIT_REQUEST_TIMEOUT_SECONDS = 4.0
+MOVE_AUDIT_CACHE_SECONDS = 0.7
 
 
 @dataclass(frozen=True)
 class Announcement:
     channel_id: int
     display_name: str
-    action: str  # "joined", "left" or "switched"
+    action: str  # "joined", "left", "switched" or "moved"
     created_at: float = field(default_factory=time.monotonic)
     destination_name: str | None = None
+    mover_name: str | None = None
 
     @property
     def message(self) -> str:
+        if self.action == "moved" and self.mover_name and self.destination_name:
+            return f"{self.mover_name} moved {self.display_name} to channel {self.destination_name}."
         if self.action == "switched":
             if self.destination_name:
                 return f"{self.display_name} switched to channel {self.destination_name}."
@@ -120,6 +130,13 @@ class VoiceAnnouncer(discord.Client):
         self.worker_task: asyncio.Task[None] | None = None
         self.volume_setup_pending = False
         self.last_volume_setup_by_user: dict[int, float] = {}
+        # Used only by the leave identity. One log entry can represent several
+        # members, so we match only a singular, very recent observation.
+        self.move_matcher = MoveAuditMatcher()
+        self.audit_cache: list[MoveAuditRecord] = []
+        self.audit_cache_time = 0.0
+        self.audit_lock = asyncio.Lock()
+        self.audit_permission_warning_logged = False
 
         self.tree = app_commands.CommandTree(self)
 
@@ -253,6 +270,78 @@ class VoiceAnnouncer(discord.Client):
                 ephemeral=True,
             )
 
+    @staticmethod
+    def can_read_move_audit(guild: discord.Guild) -> bool:
+        """View Audit Log is only needed by the leave bot; no admin required."""
+        me = getattr(guild, "me", None)
+        permissions = getattr(me, "guild_permissions", None)
+        return bool(getattr(permissions, "view_audit_log", False))
+
+    async def read_recent_move_audits(self, guild: discord.Guild) -> list[MoveAuditRecord]:
+        """Rate-limit friendly: share a recent audit read among concurrent moves."""
+        async with self.audit_lock:
+            if time.monotonic() - self.audit_cache_time < MOVE_AUDIT_CACHE_SECONDS:
+                return self.audit_cache
+            records: list[MoveAuditRecord] = []
+            async for entry in guild.audit_logs(limit=12, action=discord.AuditLogAction.member_move):
+                extra = getattr(entry, "extra", None)
+                dest = getattr(getattr(extra, "channel", None), "id", None)
+                actor = getattr(entry, "user", None)
+                actor_id = getattr(entry, "user_id", None) or getattr(actor, "id", None)
+                actor_name = getattr(actor, "display_name", None) or getattr(actor, "name", None)
+                if not (isinstance(dest, int) and isinstance(actor_id, int) and isinstance(actor_name, str)):
+                    continue
+                target_id = getattr(getattr(entry, "target", None), "id", None)
+                try:
+                    count = int(getattr(extra, "count", 0))
+                except (TypeError, ValueError):
+                    continue
+                records.append(MoveAuditRecord(
+                    entry_id=entry.id,
+                    actor_id=actor_id,
+                    actor_name=spoken_name(actor_name),
+                    destination_id=dest,
+                    count=count,
+                    created_at=entry.created_at,
+                    target_id=target_id,
+                ))
+            self.audit_cache = records
+            self.audit_cache_time = time.monotonic()
+            return records
+
+    async def identify_mover(self, guild: discord.Guild, move: VoiceSwitch) -> str | None:
+        """Best effort only; when uncertain, keep 'switched to channel X'."""
+        if not self.can_read_move_audit(guild):
+            if not self.audit_permission_warning_logged:
+                LOG.warning(
+                    "Leave announcer lacks View Audit Log: moderator move attribution disabled. "
+                    "Ordinary channel-switch announcements still work."
+                )
+                self.audit_permission_warning_logged = True
+            return None
+
+        await asyncio.sleep(MOVE_AUDIT_FIRST_CHECK_SECONDS)
+        for attempt in range(2):
+            try:
+                records = await asyncio.wait_for(
+                    self.read_recent_move_audits(guild), timeout=MOVE_AUDIT_REQUEST_TIMEOUT_SECONDS
+                )
+            except (discord.HTTPException, asyncio.TimeoutError):
+                LOG.warning("Could not read move audit entries; using generic switch announcement.")
+                return None
+            except Exception:
+                # Audit log parsing failures must never suppress ordinary voice
+                # announcements. Cancellation still propagates normally.
+                LOG.exception("Unexpected audit log error; using generic switch announcement.")
+                return None
+            record = self.move_matcher.match(move, records)
+            if record is not None:
+                self.move_matcher.consume(record.entry_id)
+                return record.actor_name
+            if attempt == 0:
+                await asyncio.sleep(MOVE_AUDIT_RETRY_SECONDS)
+        return None
+
     async def on_voice_state_update(
         self,
         member: discord.Member,
@@ -264,6 +353,16 @@ class VoiceAnnouncer(discord.Client):
 
         previous_id = before.channel.id if before.channel else None
         current_id = after.channel.id if after.channel else None
+        observed_move = None
+        # Record *all* voice switches to catch competing moves, even when the
+        # source channel itself is excluded by VOICE_CHANNEL_IDS.
+        if (self.settings.announce_mode == "leave" and previous_id is not None
+                and current_id is not None and previous_id != current_id
+                and isinstance(after.channel, discord.VoiceChannel)
+                and isinstance(getattr(member, "id", None), int)):
+            observed_move = self.move_matcher.record(
+                member.id, current_id, datetime.now(timezone.utc)
+            )
         events = plan_channel_events(
             previous_id,
             current_id,
@@ -283,21 +382,25 @@ class VoiceAnnouncer(discord.Client):
                 continue
 
             destination_name = None
+            mover_name = None
             if action == "switched":
                 if not isinstance(after.channel, discord.VoiceChannel):
                     # Switching to a Stage Channel isn't handled as a normal
                     # voice-channel move, so keep the old departure announcement.
                     action = "left"
                 else:
-                    # Server preference: always name the destination voice channel,
-                    # including restricted/private and unmonitored destinations.
+                    # Intentionally include private/unmonitored destination names.
                     # Only the previous channel must be enabled for this announcement.
                     destination_name = spoken_name(after.channel.name, fallback="Unknown Channel")
+                    if observed_move is not None:
+                        mover_name = await self.identify_mover(member.guild, observed_move)
+                        if mover_name is not None:
+                            action = "moved"
 
             # Do not log or store names beyond the short in-memory queue.
             self.pending.put_nowait(Announcement(
                 channel_id, spoken_name(member.display_name), action,
-                destination_name=destination_name,
+                destination_name=destination_name, mover_name=mover_name,
             ))
 
     async def announcement_worker(self) -> None:

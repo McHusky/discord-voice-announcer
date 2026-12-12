@@ -21,7 +21,7 @@ jobs:
       - name: Run tests (no bot token required)
         run: python -m unittest discover -s tests -v
       - name: Check Python syntax
-        run: python -m compileall -q bot.py config.py logic.py
+        run: python -m compileall -q bot.py config.py logic.py move_audit.py
 
   build-and-push:
     name: Publish to GitHub Container Registry

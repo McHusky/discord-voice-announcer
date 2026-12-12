@@ -57,6 +57,14 @@ class UnraidTemplateTests(unittest.TestCase):
         self.assertNotIn("ANNOUNCE_MODE:", compose)
         self.assertNotIn("DISCORD_TOKEN:", compose)
 
+    def test_moderator_move_deployment_complete(self):
+        dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+        workflow = (ROOT / ".github/workflows/docker-publish.yml").read_text(encoding="utf-8")
+        self.assertIn("move_audit.py", dockerfile)
+        self.assertIn("move_audit.py", workflow)
+        self.assertIn("View Audit Log", self.root.findtext("Requires"))
+        self.assertTrue((ROOT / "move_audit.py").is_file())
+
     def test_all_files_present(self):
         for file_name in ("Dockerfile", "compose.yaml", "README.md", "UNRAID_SETUP_DE.md", "LICENSE", "icon.png", ".github/workflows/docker-publish.yml"):
             self.assertTrue((ROOT / file_name).exists(), file_name)

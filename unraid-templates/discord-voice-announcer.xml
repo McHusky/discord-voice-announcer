@@ -12,7 +12,7 @@
   <ReadMe>https://github.com/McHusky/discord-voice-announcer#readme</ReadMe>
   <Overview>Discord Voice Announcer for Unraid.&#13;
     &#13;
-    One container runs TWO different Discord bot identities: VoiceAnnouncer (join) and VoiceAnnouncer (leave), each with an independent voice connection and event queue. /voiceannouncer-volume brings both bots into your channel for 90 seconds to adjust their individual volume. This installation requires both different bot tokens.&#13;
+    One container runs TWO different Discord bot identities: VoiceAnnouncer (join) and VoiceAnnouncer (leave), each with an independent voice connection and event queue. The leave bot may identify a moderator move using Discord audit logs (View Audit Log permission required; ambiguous cases use ordinary switch text). /voiceannouncer-volume brings both bots into your channel for 90 seconds to adjust their individual volume. This installation requires both different bot tokens.&#13;
     &#13;
     No inbound ports, appdata volumes or database. Temporary MP3 audio is kept in RAM. Docker logs are rotated locally (up to 30 MB).
   </Overview>
@@ -26,7 +26,7 @@
   <DonateText/>
   <DonateLink/>
   <Requires>1. Create a bot at discord.com/developers/applications.&#13;
-    2. Invite with bot and applications.commands scopes and View Channels, Connect and Speak permissions. No privileged intents are needed.&#13;
+    2. Invite with bot and applications.commands scopes and View Channels, Connect and Speak permissions. ALSO give the leave bot View Audit Log on the server for moderator move attribution. No privileged intents are needed.&#13;
     3. Find your server ID (Discord Developer Mode) and paste it below.&#13;
     4. Set both masked bot tokens (JOIN in DISCORD_TOKEN_JOIN and LEAVE in DISCORD_TOKEN_LEAVE), and GUILD_ID.&#13;
     5. Remove/stop previous join and leave announcer containers before starting this single paired instance. Do not run the same bot token twice.&#13;

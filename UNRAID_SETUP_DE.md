@@ -5,9 +5,9 @@ Diese Anleitung richtet sich an die **Neuinstallation nach dem Löschen der bish
 | Discord-Bot | Aufgabe | Token im Unraid-Template |
 | --- | --- | --- |
 | VoiceAnnouncer (join) | `Max joined the channel.` | `DISCORD_TOKEN_JOIN` |
-| VoiceAnnouncer (leave) | `Max left the channel.` / `Max switched to channel Gaming.` | `DISCORD_TOKEN_LEAVE` |
+| VoiceAnnouncer (leave) | `Max left the channel.` / `Max switched to channel Gaming.` / optional `Anna moved Max to channel Gaming.` | `DISCORD_TOKEN_LEAVE` |
 
-Wenn Max von Channel A nach Gaming wechselt, sagt der **Leave-Bot in A** `Max switched to channel Gaming.`, während der **Join-Bot in Gaming** `Max joined the channel.` sagt. Wenn Max Discord-Voice dagegen ganz verlässt, bleibt die Ansage `Max left the channel.`. Auch bei **privaten, eingeschränkten oder nicht überwachten Ziel-Channels** wird der tatsächliche Channel-Name angesagt. Voraussetzung ist, dass Discord dem Bot den Ziel-Channel im Voice-State-Event bereitstellt.
+Wenn Max **selbst** von Channel A nach Gaming wechselt, sagt der **Leave-Bot in A** `Max switched to channel Gaming.`, während der **Join-Bot in Gaming** `Max joined the channel.` sagt. Wenn Max Discord-Voice dagegen ganz verlässt, bleibt die Ansage `Max left the channel.`. Auch bei **privaten, eingeschränkten oder nicht überwachten Ziel-Channels** wird der tatsächliche Channel-Name angesagt. Voraussetzung ist, dass Discord dem Bot den Ziel-Channel im Voice-State-Event bereitstellt.
 
 Beide Bots können gleichzeitig in **unterschiedlichen Channels** sprechen. Beim Befehl `/voiceannouncer-volume` treten beide für 90 Sekunden **demselben** Voice-Channel bei und spielen abwechselnd englische Testansagen, damit Nutzer die Lautstärke beider Bots individuell einstellen können.
 
@@ -16,8 +16,9 @@ Beide Bots können gleichzeitig in **unterschiedlichen Channels** sprechen. Beim
 1. Im [Discord Developer Portal](https://discord.com/developers/applications) muss der bestehende Bot als **VoiceAnnouncer (join)** eingerichtet sein.
 2. Die **zweite Anwendung** heißt **VoiceAnnouncer (leave)**. Beide benötigen unterschiedliche Bot-Tokens und müssen auf **demselben Server** installiert sein.
 3. Für beide Bots: Guild Install, Scopes `bot` und `applications.commands`, Berechtigungen **Kanäle ansehen**, **Verbinden**, **Sprechen** (optional **Sprachaktivierung verwenden**).
-4. Die privilegierten Intents **Presence**, **Server Members** und **Message Content** können ausgeschaltet bleiben.
-5. Aktiviere in Discord den Entwicklermodus und kopiere die **Server-ID**.
+4. **Neu für Moderator-Moves:** Gib **nur dem Leave-Bot** zusätzlich die serverweite Berechtigung **Audit-Log einsehen / View Audit Log** (z. B. über **Servereinstellungen → Rollen → VoiceAnnouncer (leave)**). **Administrator ist nicht nötig.** Fehlt diese Berechtigung, funktionieren alle bisherigen Ansagen weiter; nur die Erkennung des Verschiebenden entfällt.
+5. Die privilegierten Intents **Presence**, **Server Members** und **Message Content** können ausgeschaltet bleiben.
+6. Aktiviere in Discord den Entwicklermodus und kopiere die **Server-ID**.
 
 **Wichtig:** Behalte die beiden Discord-Anwendungen. Nur die alten **Unraid-Docker-Container** sollen entfernt werden. Die Tokens niemals in GitHub oder in einem Chat veröffentlichen.
 
@@ -77,12 +78,12 @@ Klicke **Apply**, um das GHCR-Image herunterzuladen und den Container zu starten
 2. Du solltest innerhalb der Startmeldungen **zwei** Einträge für `mode=join` und `mode=leave` sehen. Beide Bots sollten in Discord **online** sein.
 3. Betritt einen Voice-Channel: **VoiceAnnouncer (join)** sagt `Max joined the channel.`.
 4. Verlasse einen Channel, in dem noch andere Menschen sind: **VoiceAnnouncer (leave)** sagt `Max left the channel.`.
-5. Wechsle von Channel A nach Gaming: Der Leave-Bot sagt **in A** `Max switched to channel Gaming.`, während der Join-Bot **in Gaming** `Max joined the channel.` sagt. Auch bei privaten/nicht überwachten Ziel-Channels sagt der Leave-Bot den tatsächlichen Zielnamen an.
+5. Wechsle **selbst** von Channel A nach Gaming: Der Leave-Bot sagt **in A** `Max switched to channel Gaming.`, während der Join-Bot **in Gaming** `Max joined the channel.` sagt. Lass dich anschließend **einzeln durch eine andere Person** per Drag & Drop verschieben. Wenn Discord einen passenden, eindeutig zuordenbaren Audit-Log-Eintrag liefert, sagt der Leave-Bot z. B. `Anna moved Max to channel Gaming.`. Andernfalls bleibt es bei der bisherigen `switched`-Ansage. Auch bei privaten/nicht überwachten Ziel-Channels sagt der Leave-Bot den tatsächlichen Zielnamen an.
 6. Führe im Text-Channel `/voiceannouncer-volume` aus, während du in einem Voice-Channel bist. Nach der Warteschlange kommen **beide Bots** gemeinsam für 90 Sekunden, spielen abwechselnd kurze Testansagen und verlassen den Channel anschließend wieder.
 
 ## Bestehenden Container aktualisieren (ohne Neuinstallation)
 
-Für diese neue Switch-Ansage brauchst du **keine weiteren Unraid-Variablen und keine XML-Änderung**. Aktualisiere nur die Repository-Dateien auf GitHub, warte auf ein erfolgreich gebautes GHCR-Image und führe in Unraid beim laufenden Container **Force Update** aus. Die bestehende `my-discord-voice-announcer.xml` mit den beiden Tokens bleibt erhalten. Das ursprüngliche Download-Template nicht erneut über die `my-`-Datei schreiben.
+Für die neue Moderator-Move-Ansage brauchst du **keine neuen Unraid-Variablen und keine XML-Änderung**. Du musst lediglich dem **Leave-Bot auf Discord** die Berechtigung **Audit-Log einsehen** geben. Aktualisiere nur die Repository-Dateien auf GitHub, warte auf ein erfolgreich gebautes GHCR-Image und führe in Unraid beim laufenden Container **Force Update** aus. Die bestehende `my-discord-voice-announcer.xml` mit den beiden Tokens bleibt erhalten. Das ursprüngliche Download-Template nicht erneut über die `my-`-Datei schreiben.
 
 Für eine genaue Diagnose im Unraid-Terminal:
 
@@ -95,8 +96,9 @@ docker logs --tail 100 discord-voice-announcer
 - **Nur ein Bot online / Container stoppt:** Beide unterschiedlichen Tokens prüfen. Ein fehlender Leave-Token führt absichtlich zum Startabbruch mit erklärender Fehlermeldung.
 - **Discord meldet Verbindungsprobleme:** Den alten Join- oder Leave-Container wirklich entfernen. Dasselbe Bot-Konto darf nicht doppelt mit Discord verbunden sein.
 - **Keine Sprachausgabe:** Berechtigungen für beide Bot-Rollen im Voice-Channel prüfen; Discord und Edge TTS müssen vom Container aus erreichbar sein.
+- **Beim Verschieben wird nur `switched` angesagt:** Der Leave-Bot braucht die serverweite Berechtigung **Audit-Log einsehen**. Discord nennt im Audit-Log bei `MEMBER_MOVE` den Verschiebenden, den Ziel-Channel und die Anzahl, aber normalerweise **keinen eindeutigen verschobenen Nutzer**. Bei mehreren Aktionen, zusammengefassten Einträgen oder fehlenden Informationen bleibt der Bot bewusst bei der neutralen Ansage, um niemanden falsch zu beschuldigen.
 - **Slash-Command fehlt:** `applications.commands` bei der Join-App prüfen; unter **Servereinstellungen → Integrationen** kontrollieren. Die Anzeige im Bot-Profil wird von Discord gesteuert.
 - **Zusätzliche Beitrittsgeräusche:** Diese sind Discord-eigene Sounds und lassen sich nicht per Bot unterdrücken.
 - **Austritt der letzten Person:** Niemand kann eine Leave-Ansage hören, wenn kein Nutzer mehr im Channel ist.
 
-**Datenschutz:** Die angesagten Discord-Anzeigenamen und bei einem Wechsel **auch die Namen privater bzw. eingeschränkter Ziel-Channels** werden für die Sprachsynthese an einen externen Microsoft-Sprachdienst übertragen. Personen im alten Channel können Ziel-Channel-Namen hören, die sie selbst nicht sehen dürfen. Das ist in diesem Setup bewusst so konfiguriert; informiere die Server-Mitglieder entsprechend. Es findet keine Aufnahme der Sprachgespräche statt.
+**Datenschutz:** Die angesagten Discord-Anzeigenamen (inklusive der Namen von Moderatoren bei eindeutig zuordenbaren Verschiebungen) und bei einem Wechsel **auch die Namen privater bzw. eingeschränkter Ziel-Channels** werden für die Sprachsynthese an einen externen Microsoft-Sprachdienst übertragen. Personen im alten Channel können Ziel-Channel-Namen hören, die sie selbst nicht sehen dürfen. Das ist in diesem Setup bewusst so konfiguriert; informiere die Server-Mitglieder entsprechend. Es findet keine Aufnahme der Sprachgespräche statt.

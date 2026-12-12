@@ -15,7 +15,7 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt \
     && python -c "import discord, nacl, davey, edge_tts; assert discord.VoiceClient is not None"
-COPY bot.py config.py logic.py ./
+COPY bot.py config.py logic.py move_audit.py ./
 
 # Unprivileged runtime. Audio lives only in the /tmp tmpfs from the Unraid template.
 USER 65532:65532

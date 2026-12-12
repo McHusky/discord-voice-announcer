@@ -81,6 +81,7 @@ def load_bot_with_fakes():
     fake_discord.Object = lambda *, id: types.SimpleNamespace(id=id)
     fake_discord.VoiceChannel = FakeVoiceChannel
     fake_discord.Member = FakeMember
+    fake_discord.AuditLogAction = types.SimpleNamespace(member_move=26)
     fake_discord.HTTPException = type('HTTPException', (Exception,), {})
     app_commands = types.ModuleType('discord.app_commands')
     app_commands.CommandTree = FakeCommandTree
