@@ -582,13 +582,31 @@ class VoiceAnnouncer(discord.Client):
 
         with tempfile.TemporaryDirectory(prefix="voice-announcer-") as temp_dir:
             audio_path = Path(temp_dir) / "announcement.mp3"
-            await self.prepare_audio(entry.message, audio_path)
             voice_client: discord.VoiceClient | None = None
             try:
-                voice_client = await self.connect_voice(channel)
+                if self.settings.announce_mode == "join":
+                    # Start joining immediately. TTS may take several seconds;
+                    # the join bot must not wait for synthesis before appearing
+                    # in the destination voice channel. Each bot's connection
+                    # and queue remain independent of the leave bot's audit work.
+                    LOG.debug("Join voice connection starting %.2fs after event in channel ID %s.",
+                              time.monotonic() - entry.created_at, channel.id)
+                    async with asyncio.TaskGroup() as tasks:
+                        connection = tasks.create_task(self.connect_voice(channel))
+                        tasks.create_task(self.prepare_audio(entry.message, audio_path))
+                    # The group has completed both operations or cancelled the
+                    # other operation on failure. Never play incomplete audio.
+                    voice_client = connection.result()
+                else:
+                    # Leave announcements (especially moderator moves) retain
+                    # their existing sequencing and message attribution.
+                    await self.prepare_audio(entry.message, audio_path)
+                    voice_client = await self.connect_voice(channel)
                 await self.play_audio(voice_client, audio_path)
                 LOG.debug("Announcement played in channel ID %s.", channel.id)
             finally:
+                # Also handles a connection that completed just before TTS
+                # failed: disconnect_voice falls back to guild.voice_client.
                 await self.disconnect_voice(channel, voice_client)
 
     async def run_volume_setup(self, request: VolumeSetup) -> None:

@@ -9,7 +9,7 @@ Diese Anleitung richtet sich an die **Neuinstallation nach dem Löschen der bish
 
 Wenn Max **selbst** von Channel A nach Gaming wechselt, sagt der **Leave-Bot in A** `Max switched to channel Gaming.`, während der **Join-Bot in Gaming** `Max joined the channel.` sagt. Wenn Max Discord-Voice dagegen ganz verlässt, bleibt die Ansage `Max left the channel.`. Auch bei **privaten, eingeschränkten oder nicht überwachten Ziel-Channels** wird der tatsächliche Channel-Name angesagt. Voraussetzung ist, dass Discord dem Bot den Ziel-Channel im Voice-State-Event bereitstellt.
 
-Beide Bots können gleichzeitig in **unterschiedlichen Channels** sprechen. Beim Befehl `/voiceannouncer-volume` treten beide für 90 Sekunden **demselben** Voice-Channel bei und spielen abwechselnd englische Testansagen, damit Nutzer die Lautstärke beider Bots individuell einstellen können.
+Der **Join-Bot beginnt die Voice-Verbindung sofort**, während er die TTS-Ansage parallel erzeugt. Er wartet nicht auf die Audit-Log-Pruefung des Leave-Bots. Wenn mehrere Join-Ansagen anstehen, bearbeitet er weiterhin seine eigene Warteschlange nacheinander. Beide Bots können gleichzeitig in **unterschiedlichen Channels** sprechen. Beim Befehl `/voiceannouncer-volume` treten beide für 90 Sekunden **demselben** Voice-Channel bei und spielen abwechselnd englische Testansagen, damit Nutzer die Lautstärke beider Bots individuell einstellen können.
 
 ## Schritt 1 – Discord-Bots prüfen
 
@@ -83,7 +83,7 @@ Klicke **Apply**, um das GHCR-Image herunterzuladen und den Container zu starten
 
 ## Bestehenden Container aktualisieren (ohne Neuinstallation)
 
-Für die neue Moderator-Move-Ansage brauchst du **keine neuen Unraid-Variablen und keine XML-Änderung**. Du musst lediglich dem **Leave-Bot auf Discord** die Berechtigung **Audit-Log einsehen** geben. Aktualisiere nur die Repository-Dateien auf GitHub, warte auf ein erfolgreich gebautes GHCR-Image und führe in Unraid beim laufenden Container **Force Update** aus. Die bestehende `my-discord-voice-announcer.xml` mit den beiden Tokens bleibt erhalten. Das ursprüngliche Download-Template nicht erneut über die `my-`-Datei schreiben.
+Für die optimierte Join-Latenz und die Moderator-Move-Ansage brauchst du **keine neuen Unraid-Variablen und keine XML-Änderung**. Du musst lediglich dem **Leave-Bot auf Discord** die Berechtigung **Audit-Log einsehen** geben. Aktualisiere nur die Repository-Dateien auf GitHub, warte auf ein erfolgreich gebautes GHCR-Image und führe in Unraid beim laufenden Container **Force Update** aus. Die bestehende `my-discord-voice-announcer.xml` mit den beiden Tokens bleibt erhalten. Das ursprüngliche Download-Template nicht erneut über die `my-`-Datei schreiben.
 
 Für eine genaue Diagnose im Unraid-Terminal:
 

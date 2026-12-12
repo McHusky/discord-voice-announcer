@@ -25,6 +25,7 @@ Two independent Discord bots, **VoiceAnnouncer (join)** and **VoiceAnnouncer (le
 - **All destination names:** the leave bot announces the actual destination voice channel name, **even if that channel is private, permission-restricted, or outside `VOICE_CHANNEL_IDS`**. The allowlist still controls where an announcement is played (the previous channel), not whether the destination is named.
 - **No loops:** bot accounts, including the announcers themselves, are ignored.
 - **Short voice presence:** bots join, speak and disconnect; they do not remain in channels permanently.
+- **Faster join presence:** the join bot starts connecting to the destination voice channel immediately while the TTS audio is synthesized in parallel; it speaks once the audio is ready. It does **not** wait for the leave bot's moderator audit lookup.
 - **Separate work queues:** events for each bot are serialized for that bot alone, while the two bots can operate concurrently.
 - **Voice:** friendly female English Jenny Neural (`en-US-JennyNeural`), configurable speaking rate.
 - **`/voiceannouncer-volume`:** both bots enter your voice channel together for 90 seconds, alternating short English test announcements roughly every 10 seconds. Right-click each bot to set **User Volume** or **Mute** for yourself.
@@ -109,13 +110,13 @@ The workflow requires GitHub Actions enabled and `GITHUB_TOKEN` package write pe
 
 5. Leave the network type as **bridge**; no port mappings or appdata paths are needed. Choose **Apply** to pull and launch the image.
 6. Verify that **both** Discord bot accounts show as online. Open the Unraid container log; look for both `mode=join` and `mode=leave` startup messages. Logs are locally rotated at 10 MB × 3 files.
-7. Test a join, a disconnect, a self-switch between two channels (including a **private** destination), a **single moderator drag-and-drop move** and `/voiceannouncer-volume`. For the moderator test, keep at least one other person in the **old** channel to hear the spoken result. Self-switch: leave bot says `Max switched to channel Gaming.` in the **old** channel; join bot says `Max joined the channel.` in the **new** one. For a uniquely matched moderator move, the leave bot instead says `Anna moved Max to channel Gaming.`. If Discord's audit record is absent or ambiguous, the original switch sentence is intentionally retained. The leave bot may wait several seconds for audit information, so switch announcements can be slower than join announcements.
+7. Test a join, a disconnect, a self-switch between two channels (including a **private** destination), a **single moderator drag-and-drop move** and `/voiceannouncer-volume`. For the moderator test, keep at least one other person in the **old** channel to hear the spoken result. Self-switch: leave bot says `Max switched to channel Gaming.` in the **old** channel; join bot says `Max joined the channel.` in the **new** one. For a uniquely matched moderator move, the leave bot instead says `Anna moved Max to channel Gaming.`. If Discord's audit record is absent or ambiguous, the original switch sentence is intentionally retained. The leave bot may wait several seconds for audit information, but the join bot starts connecting independently while its TTS is being generated. The join bot still serializes its **own** announcements, and Discord voice connection setup can take time.
 
 **Important:** Each token must appear in **one running container only**. Never restart the old separate leave container while the new paired instance uses that token.
 
 ### Updating an existing Unraid installation
 
-For code updates such as moderator-move announcements, **do not download or replace your Unraid XML**. Push the changed repository files to GitHub, wait for the GHCR image build, then use **Force Update** on the existing container. Your stored `DISCORD_TOKEN_JOIN`, `DISCORD_TOKEN_LEAVE` and `GUILD_ID` remain unchanged. Unraid may cache the original installation template path; this is separate from the running bot and must not be fixed by overwriting `my-discord-voice-announcer.xml`.
+For code updates such as faster join connections or moderator-move announcements, **do not download or replace your Unraid XML**. Push the changed repository files to GitHub, wait for the GHCR image build, then use **Force Update** on the existing container. Your stored `DISCORD_TOKEN_JOIN`, `DISCORD_TOKEN_LEAVE` and `GUILD_ID` remain unchanged. Unraid may cache the original installation template path; this is separate from the running bot and must not be fixed by overwriting `my-discord-voice-announcer.xml`.
 
 For additional step-by-step guidance in German, see [UNRAID_SETUP_DE.md](UNRAID_SETUP_DE.md).
 
@@ -152,6 +153,7 @@ Both Docker Compose and Unraid pass `DISCORD_TOKEN_JOIN` and `DISCORD_TOKEN_LEAV
 | Only one bot comes online | Check the relevant bot token, bot installation and Discord gateway connection in the container logs. |
 | One bot keeps disconnecting | Ensure no old container/process is logged in with the same token. |
 | Bot is online but silent | Check View Channels, Connect and Speak in the target channel; check outbound Discord/Edge TTS connectivity. |
+| Join bot still connects slowly | The join bot now initiates its voice connection in parallel with TTS generation. If it is still delayed, inspect concurrent join announcements, Discord voice connection latency and connectivity to Edge TTS; its own voice queue is serialized. Enable `LOG_LEVEL=DEBUG` temporarily to see when the join connection starts after the event. |
 | A moderator move is only announced as "switched" | Check **View Audit Log** on the leave bot's actual Discord server role, then restart Unraid. Check the `Move audit preflight` and `Moderator move` lines in the container logs (command below). Audit records can be late, aggregate previous moves or lack identity information; the safe fallback is intentional. A genuine move can still be unidentifiable through Discord's API. |
 | Command missing | Check `applications.commands` scope and Discord **Server Settings → Integrations**; command is installed on the **join** app only. Global command updates may take time to appear. |
 | Extra native join/leave sounds | Those come from the Discord clients and cannot be disabled by a bot server-side. |
