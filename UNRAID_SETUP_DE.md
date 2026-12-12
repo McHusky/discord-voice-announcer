@@ -16,7 +16,7 @@ Beide Bots können gleichzeitig in **unterschiedlichen Channels** sprechen. Beim
 1. Im [Discord Developer Portal](https://discord.com/developers/applications) muss der bestehende Bot als **VoiceAnnouncer (join)** eingerichtet sein.
 2. Die **zweite Anwendung** heißt **VoiceAnnouncer (leave)**. Beide benötigen unterschiedliche Bot-Tokens und müssen auf **demselben Server** installiert sein.
 3. Für beide Bots: Guild Install, Scopes `bot` und `applications.commands`, Berechtigungen **Kanäle ansehen**, **Verbinden**, **Sprechen** (optional **Sprachaktivierung verwenden**).
-4. **Neu für Moderator-Moves:** Gib **nur dem Leave-Bot** zusätzlich die serverweite Berechtigung **Audit-Log einsehen / View Audit Log** (z. B. über **Servereinstellungen → Rollen → VoiceAnnouncer (leave)**). **Administrator ist nicht nötig.** Fehlt diese Berechtigung, funktionieren alle bisherigen Ansagen weiter; nur die Erkennung des Verschiebenden entfällt.
+4. **Für Moderator-Moves:** Gib **nur dem Leave-Bot** die serverweite Berechtigung **Audit-Log einsehen / View Audit Log** unter **Servereinstellungen → Rollen → VoiceAnnouncer (leave)**. **Administrator ist nicht nötig.** Du musst den Bot **nicht neu einladen**, wenn du seine bestehende Serverrolle bearbeitest. Eine Änderung der gewünschten Bot-Berechtigungen im **Developer Portal → Installation** verändert die bereits vorhandene Serverrolle nicht automatisch. Nach dem Speichern der Rolle den Unraid-Container neu starten. Ohne diese Berechtigung bleibt es bei der normalen Switch-Ansage.
 5. Die privilegierten Intents **Presence**, **Server Members** und **Message Content** können ausgeschaltet bleiben.
 6. Aktiviere in Discord den Entwicklermodus und kopiere die **Server-ID**.
 
@@ -96,9 +96,24 @@ docker logs --tail 100 discord-voice-announcer
 - **Nur ein Bot online / Container stoppt:** Beide unterschiedlichen Tokens prüfen. Ein fehlender Leave-Token führt absichtlich zum Startabbruch mit erklärender Fehlermeldung.
 - **Discord meldet Verbindungsprobleme:** Den alten Join- oder Leave-Container wirklich entfernen. Dasselbe Bot-Konto darf nicht doppelt mit Discord verbunden sein.
 - **Keine Sprachausgabe:** Berechtigungen für beide Bot-Rollen im Voice-Channel prüfen; Discord und Edge TTS müssen vom Container aus erreichbar sein.
-- **Beim Verschieben wird nur `switched` angesagt:** Der Leave-Bot braucht die serverweite Berechtigung **Audit-Log einsehen**. Discord nennt im Audit-Log bei `MEMBER_MOVE` den Verschiebenden, den Ziel-Channel und die Anzahl, aber normalerweise **keinen eindeutigen verschobenen Nutzer**. Bei mehreren Aktionen, zusammengefassten Einträgen oder fehlenden Informationen bleibt der Bot bewusst bei der neutralen Ansage, um niemanden falsch zu beschuldigen.
+- **Beim Verschieben wird nur `switched` angesagt:** Prüfe **Audit-Log einsehen** bei der tatsächlichen Rolle des **Leave-Bots** auf deinem Server. Nach dem Neustart findest du im Log `Move audit preflight OK` oder eine konkrete Warnung. Die korrigierte Erkennung berücksichtigt verzögerte Einträge und aggregierte `MEMBER_MOVE`-Zähler, sofern sie einen früheren Zählerstand kennt. Discord übermittelt aber **keine zuverlässige ID der verschobenen Person**. Bei fehlenden/mehrdeutigen Einträgen bleibt der Bot bewusst bei `switched`, um keine falschen Personen zu nennen. Eine Move-Ansage kann wegen der Audit-Log-Abfrage einige Sekunden später als eine Join-Ansage kommen.
 - **Slash-Command fehlt:** `applications.commands` bei der Join-App prüfen; unter **Servereinstellungen → Integrationen** kontrollieren. Die Anzeige im Bot-Profil wird von Discord gesteuert.
 - **Zusätzliche Beitrittsgeräusche:** Diese sind Discord-eigene Sounds und lassen sich nicht per Bot unterdrücken.
 - **Austritt der letzten Person:** Niemand kann eine Leave-Ansage hören, wenn kein Nutzer mehr im Channel ist.
 
 **Datenschutz:** Die angesagten Discord-Anzeigenamen (inklusive der Namen von Moderatoren bei eindeutig zuordenbaren Verschiebungen) und bei einem Wechsel **auch die Namen privater bzw. eingeschränkter Ziel-Channels** werden für die Sprachsynthese an einen externen Microsoft-Sprachdienst übertragen. Personen im alten Channel können Ziel-Channel-Namen hören, die sie selbst nicht sehen dürfen. Das ist in diesem Setup bewusst so konfiguriert; informiere die Server-Mitglieder entsprechend. Es findet keine Aufnahme der Sprachgespräche statt.
+
+### Moderator-Move-Fehlersuche (ohne Tokens anzuzeigen)
+
+Nach einem Container-Neustart und einem **einzelnen** Drag-and-Drop-Test siehst du die Audit-Statusmeldungen mit:
+
+```bash
+docker logs --tail 200 discord-voice-announcer 2>&1 | grep -Ei 'Move audit|Moderator move|Forbidden|permission'
+```
+
+- `Move audit preflight OK` bedeutet, dass der Leave-Bot das Audit-Log abfragen konnte.
+- `View Audit Log permission MISSING` oder `403 Forbidden` bedeutet: **Serverrolle des Leave-Bots** korrigieren und Container neu starten.
+- `Moderator move matched` bedeutet: Ein passender Audit-Eintrag wurde gefunden.
+- `Moderator move not identified` bedeutet: Kein belastbarer Treffer; deshalb wird weiterhin `switched` angesagt.
+
+Im Discord-Server unter **Servereinstellungen → Audit-Log** kannst du prüfen, ob der betreffende Vorgang überhaupt als Verschiebung protokolliert wurde. Für einen hörbaren Test muss im **alten** Voice-Channel noch ein Zuhörer sein.

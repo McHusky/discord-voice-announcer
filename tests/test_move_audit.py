@@ -27,8 +27,8 @@ class MoveAuditMatcherTests(unittest.TestCase):
         self.assertIsNone(self.matcher.match(self.move, [self.audit(destination_id=303)]))
 
     def test_stale_audit_never_matches(self):
-        self.assertIsNone(self.matcher.match(self.move, [self.audit(created_at=self.now-timedelta(seconds=5))]))
-        self.assertIsNone(self.matcher.match(self.move, [self.audit(created_at=self.now+timedelta(seconds=5))]))
+        self.assertIsNone(self.matcher.match(self.move, [self.audit(created_at=self.now-timedelta(seconds=20))]))
+        self.assertIsNone(self.matcher.match(self.move, [self.audit(created_at=self.now+timedelta(seconds=20))]))
 
     def test_aggregated_count_never_matches(self):
         self.assertIsNone(self.matcher.match(self.move, [self.audit(count=2)]))
@@ -63,13 +63,43 @@ class MoveAuditMatcherTests(unittest.TestCase):
         self.assertIsNone(self.matcher.match(self.move, [self.audit(actor_name="")]))
 
     def test_history_expires(self):
-        self.matcher.record(49, 202, self.now + timedelta(seconds=15))
+        self.matcher.record(49, 202, self.now + timedelta(seconds=40))
         self.assertEqual(len(self.matcher.observed), 1)
+
+    def test_aggregated_count_increment_matches_from_recent_baseline(self):
+        previous = self.audit(count=2, created_at=self.now-timedelta(seconds=50))
+        self.matcher.observe_audits([previous], at=self.now-timedelta(seconds=2))
+        self.matcher.observed.clear()
+        move = self.matcher.record(42, 202, self.now)
+        self.assertEqual(move.baseline_counts, {10001: 2})
+        changed = self.audit(count=3, created_at=self.now-timedelta(seconds=50))
+        self.assertIsNotNone(self.matcher.match(move, [changed]))
+        self.matcher.consume(10001, 3)
+        self.assertIsNone(self.matcher.match(move, [changed]))
+        # An updated aggregate is a different version and can be matched
+        # to a subsequent independent member move after another baseline.
+
+    def test_old_aggregate_without_baseline_is_not_attributed(self):
+        old = self.audit(count=4, created_at=self.now-timedelta(seconds=50))
+        self.assertIsNone(self.matcher.match(self.move, [old]))
+
+    def test_unchanged_aggregate_is_not_attributed(self):
+        old = self.audit(count=2, created_at=self.now-timedelta(seconds=50))
+        self.matcher.observe_audits([old], at=self.now-timedelta(seconds=2))
+        event = self.matcher.record(49, 303, self.now)
+        self.assertIsNone(self.matcher.match(event, [old]))
+
+    def test_old_baseline_is_ignored(self):
+        old = self.audit(count=2, created_at=self.now-timedelta(seconds=50))
+        self.matcher.observe_audits([old], at=self.now-timedelta(seconds=130))
+        event = self.matcher.record(49, 303, self.now)
+        self.assertEqual(event.baseline_counts, {})
+        self.assertIsNone(self.matcher.match(event, [self.audit(count=3, created_at=old.created_at, destination_id=303)]))
 
     def test_limited_entry_cache(self):
         for entry in range(300):
             self.matcher.consume(entry)
-        self.assertLessEqual(len(self.matcher.used_entries), 256)
+        self.assertLessEqual(len(self.matcher.used_versions), 256)
 
 
 if __name__ == "__main__":

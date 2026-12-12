@@ -31,7 +31,7 @@ Two independent Discord bots, **VoiceAnnouncer (join)** and **VoiceAnnouncer (le
 - **Optional channel allowlist:** restrict monitoring to selected normal voice channels.
 - **No privileged gateway intents** required; no access to voice recordings.
 
-> **Moderator-move identification is best effort.** Discord's `MEMBER_MOVE` audit entries have the executor, destination channel and number of moved users, but generally **no ID of the moved user**. Entries can also be grouped. The bot waits briefly and attributes an executor only when a single recent audit entry (count = 1) and a single observed destination switch match; otherwise it says `Max switched to channel Gaming.` as before. Even a singular match is not authoritative, e.g. if Discord delivers logs late or unrelated moves happen close together. This does **not** affect the join bot.
+> **Moderator-move identification is best effort.** Discord's `MEMBER_MOVE` audit records include an executor, destination channel and a count, but **not a reliable moved-member ID**. Discord often aggregates multiple actions into one record and preserves its original creation timestamp. This version waits for delayed audit data and can recognize **a count increment by exactly one** when it observed the previous count before the voice switch. It still falls back to `Max switched to channel Gaming.` if evidence is missing or ambiguous; there is no guaranteed way to identify the person moved. The join bot is unaffected.
 
 > **Limitations:** Discord's native bot join/leave sounds cannot be suppressed by this application. The leave bot may announce in an empty channel when the last human leaves or moves away (nobody will hear it). Each bot can connect to only one voice channel at a time **per guild**. The other bot remains free to work simultaneously.
 
@@ -55,7 +55,7 @@ Open the [Discord Developer Portal](https://discord.com/developers/applications)
 1. **Existing app → Join bot:** Rename the existing app to **VoiceAnnouncer (join)**. Retain its original bot token and the server installation. If the bot username cannot contain spaces/parentheses, set that text as its **server nickname** instead.
 2. **New app → Leave bot:** Create **VoiceAnnouncer (leave)** and obtain its **different** bot token.
 3. For **both** apps, under **Installation**, enable **Guild Install** with scopes `bot` and `applications.commands`. Grant View Channels, Connect and Speak (and optionally Use Voice Activity).
-   - For the **leave bot only**, additionally grant **View Audit Log** (`view_audit_log`) on the server (for example via Server Settings → Roles → VoiceAnnouncer (leave)). Do not grant Administrator. Without this permission, join/leave/switch speech still works, but moderator names will not be identified.
+   - For the **leave bot only**, additionally grant **View Audit Log** (`view_audit_log`) **on the Discord server** (Server Settings → Roles → the existing leave bot role). Do not grant Administrator. Changing the permissions listed under Developer Portal → Installation does **not** retroactively update the installed role. You do **not** need to remove/re-invite the bot when you edit its role on the server: save that role and restart the Unraid container. Without this permission, join/leave/switch speech still works, but moderator names will not be identified.
 4. Install both bots in the **same Discord server**. Leave Presence, Server Members and Message Content intents disabled.
 5. Enable Discord Developer Mode, right-click the server and choose **Copy Server ID**.
 
@@ -109,7 +109,7 @@ The workflow requires GitHub Actions enabled and `GITHUB_TOKEN` package write pe
 
 5. Leave the network type as **bridge**; no port mappings or appdata paths are needed. Choose **Apply** to pull and launch the image.
 6. Verify that **both** Discord bot accounts show as online. Open the Unraid container log; look for both `mode=join` and `mode=leave` startup messages. Logs are locally rotated at 10 MB × 3 files.
-7. Test a join, a disconnect, a self-switch between two channels (including a **private** destination), a **single moderator drag-and-drop move** and `/voiceannouncer-volume`. Self-switch: leave bot says `Max switched to channel Gaming.` in the **old** channel; join bot says `Max joined the channel.` in the **new** one. For a uniquely matched moderator move, the leave bot instead says `Anna moved Max to channel Gaming.`. If Discord's audit record is absent or ambiguous, the original switch sentence is intentionally retained.
+7. Test a join, a disconnect, a self-switch between two channels (including a **private** destination), a **single moderator drag-and-drop move** and `/voiceannouncer-volume`. For the moderator test, keep at least one other person in the **old** channel to hear the spoken result. Self-switch: leave bot says `Max switched to channel Gaming.` in the **old** channel; join bot says `Max joined the channel.` in the **new** one. For a uniquely matched moderator move, the leave bot instead says `Anna moved Max to channel Gaming.`. If Discord's audit record is absent or ambiguous, the original switch sentence is intentionally retained. The leave bot may wait several seconds for audit information, so switch announcements can be slower than join announcements.
 
 **Important:** Each token must appear in **one running container only**. Never restart the old separate leave container while the new paired instance uses that token.
 
@@ -152,7 +152,7 @@ Both Docker Compose and Unraid pass `DISCORD_TOKEN_JOIN` and `DISCORD_TOKEN_LEAV
 | Only one bot comes online | Check the relevant bot token, bot installation and Discord gateway connection in the container logs. |
 | One bot keeps disconnecting | Ensure no old container/process is logged in with the same token. |
 | Bot is online but silent | Check View Channels, Connect and Speak in the target channel; check outbound Discord/Edge TTS connectivity. |
-| A moderator move is only announced as "switched" | Give **VoiceAnnouncer (leave)** the server-level **View Audit Log** permission. Discord audit entries can be late, aggregated or ambiguous (especially for bulk moves); the bot deliberately falls back rather than announcing a potentially incorrect name. |
+| A moderator move is only announced as "switched" | Check **View Audit Log** on the leave bot's actual Discord server role, then restart Unraid. Check the `Move audit preflight` and `Moderator move` lines in the container logs (command below). Audit records can be late, aggregate previous moves or lack identity information; the safe fallback is intentional. A genuine move can still be unidentifiable through Discord's API. |
 | Command missing | Check `applications.commands` scope and Discord **Server Settings → Integrations**; command is installed on the **join** app only. Global command updates may take time to appear. |
 | Extra native join/leave sounds | Those come from the Discord clients and cannot be disabled by a bot server-side. |
 | No speech after last human leaves | Nobody is in the channel to hear it, even if the leave bot temporarily joins. |
@@ -162,7 +162,7 @@ Both Docker Compose and Unraid pass `DISCORD_TOKEN_JOIN` and `DISCORD_TOKEN_LEAV
 Useful Unraid command:
 
 ```bash
-docker logs --tail 100 discord-voice-announcer
+docker logs --tail 200 discord-voice-announcer 2>&1 | grep -Ei 'Move audit|Moderator move|Forbidden|permission'
 ```
 
 ## Security and privacy

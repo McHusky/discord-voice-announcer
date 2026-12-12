@@ -3,10 +3,11 @@
 import asyncio
 import types
 import unittest
-from datetime import datetime, timezone
-from unittest.mock import patch
+from datetime import datetime, timezone, timedelta
+from unittest.mock import patch, AsyncMock
 
 from config import load_settings
+from move_audit import MoveAuditRecord
 from test_volume_setup import FakeGuild, FakeVoiceChannel, load_bot_with_fakes
 
 
@@ -66,6 +67,67 @@ class MoveAnnouncementsTests(unittest.IsolatedAsyncioTestCase):
         _, old, new, member = self.prepare([])
         item = await self.switched(bot, old, new, member)
         self.assertEqual(item.message, "Max switched to channel Gaming.")
+
+    async def test_aggregate_count_increment_detects_second_moderator_move(self):
+        bot = self.bot()
+        guild, old, new, member = self.prepare([{
+            "count": 3,
+            "created_at": datetime.now(timezone.utc)-timedelta(seconds=45),
+        }])
+        # The leave identity has already read count=2 before this switch.
+        previous = MoveAuditRecord(
+            entry_id=10001, actor_id=77, actor_name="Anna",
+            destination_id=new.id, count=2,
+            created_at=datetime.now(timezone.utc)-timedelta(seconds=45),
+        )
+        bot.move_matcher.observe_audits([previous], datetime.now(timezone.utc)-timedelta(seconds=2))
+        item = await self.switched(bot, old, new, member)
+        self.assertEqual(item.message, "Anna moved Max to channel Gaming.")
+
+    async def test_moderator_name_resolves_from_member_cache_when_user_missing(self):
+        bot = self.bot()
+        guild, old, new, member = self.prepare([{"user": None, "user_id": 77}])
+        guild.get_member = lambda actor_id: types.SimpleNamespace(display_name="Anna") if actor_id == 77 else None
+        item = await self.switched(bot, old, new, member)
+        self.assertEqual(item.message, "Anna moved Max to channel Gaming.")
+
+    async def test_moderator_name_resolves_from_discord_rest_when_uncached(self):
+        bot = self.bot()
+        guild, old, new, member = self.prepare([{"user": None, "user_id": 77}])
+        bot.fetch_user = AsyncMock(return_value=types.SimpleNamespace(name="Anna"))
+        item = await self.switched(bot, old, new, member)
+        self.assertEqual(item.message, "Anna moved Max to channel Gaming.")
+        bot.fetch_user.assert_awaited()
+
+    async def test_audit_entries_arrive_after_first_poll(self):
+        bot = self.bot()
+        guild, old, new, member = self.prepare([])
+        calls = 0
+        async def audits(*, limit, action):
+            nonlocal calls
+            calls += 1
+            if calls >= 2:
+                yield types.SimpleNamespace(
+                    id=10001, created_at=datetime.now(timezone.utc),
+                    user=types.SimpleNamespace(id=77, display_name="Anna"), user_id=77,
+                    target=None,
+                    extra=types.SimpleNamespace(channel=types.SimpleNamespace(id=new.id), count=1),
+                )
+        guild.audit_logs = audits
+        # Normally retries are 1.3s apart and exceed the 0.5s cache TTL.
+        # Tests run retries instantly, so disable the short cache here.
+        with patch.object(self.module, "MOVE_AUDIT_CACHE_SECONDS", 0):
+            item = await self.switched(bot, old, new, member)
+        self.assertEqual(item.message, "Anna moved Max to channel Gaming.")
+        self.assertGreaterEqual(calls, 2)
+
+    async def test_on_ready_checks_permission_and_loads_audit_baseline(self):
+        bot = self.bot()
+        guild, _, _, _ = self.prepare([])
+        bot.get_guild = lambda _guild_id: guild
+        bot.user = "LeaveTest"
+        await bot.on_ready()
+        self.assertEqual(bot.audit_cache, [])
 
     async def test_no_audit_permission_falls_back_without_http_request(self):
         bot = self.bot()

@@ -8,7 +8,7 @@ import os
 import re
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -35,10 +35,11 @@ LEAVE_VOLUME_TEST_MESSAGE = "This is the leave announcer. Adjust my volume now."
 PAIR_QUEUE_WAIT_SECONDS = 120
 PAIR_CONNECT_WAIT_SECONDS = 25
 # Allow Discord to publish audit records before we correlate voice events.
-MOVE_AUDIT_FIRST_CHECK_SECONDS = 1.6
-MOVE_AUDIT_RETRY_SECONDS = 1.4
+MOVE_AUDIT_FIRST_CHECK_SECONDS = 0.8
+MOVE_AUDIT_RETRY_SECONDS = 1.3
+MOVE_AUDIT_MAX_ATTEMPTS = 6
 MOVE_AUDIT_REQUEST_TIMEOUT_SECONDS = 4.0
-MOVE_AUDIT_CACHE_SECONDS = 0.7
+MOVE_AUDIT_CACHE_SECONDS = 0.5
 
 
 @dataclass(frozen=True)
@@ -186,6 +187,25 @@ class VoiceAnnouncer(discord.Client):
     async def on_ready(self) -> None:
         LOG.info("Discord client ready as %s (mode=%s, guild_id=%s)",
                  self.user, self.settings.announce_mode, self.settings.guild_id)
+        if self.settings.announce_mode != "leave":
+            return
+        guild = self.get_guild(self.settings.guild_id)
+        if guild is None:
+            LOG.warning("Move audit preflight: guild not available in leave bot cache.")
+            return
+        if not self.can_read_move_audit(guild):
+            LOG.warning("Move audit preflight: View Audit Log permission MISSING for leave bot. "
+                        "Grant it to the leave bot's actual server role and restart the container.")
+            return
+        try:
+            entries = await asyncio.wait_for(
+                self.read_recent_move_audits(guild), timeout=MOVE_AUDIT_REQUEST_TIMEOUT_SECONDS
+            )
+            LOG.info("Move audit preflight OK: leave bot can read %d recent MEMBER_MOVE entries.", len(entries))
+        except discord.Forbidden:
+            LOG.error("Move audit preflight FAILED (403 Forbidden). Check the leave bot role on the Discord server.")
+        except (discord.HTTPException, asyncio.TimeoutError):
+            LOG.warning("Move audit preflight: Discord audit API unavailable; will retry on a voice switch.")
 
     async def handle_adjust_volume(self, interaction: discord.Interaction) -> None:
         guild = interaction.guild
@@ -278,19 +298,22 @@ class VoiceAnnouncer(discord.Client):
         return bool(getattr(permissions, "view_audit_log", False))
 
     async def read_recent_move_audits(self, guild: discord.Guild) -> list[MoveAuditRecord]:
-        """Rate-limit friendly: share a recent audit read among concurrent moves."""
+        """Fetch audit counts; cache brief concurrent reads, preserve count baselines."""
         async with self.audit_lock:
             if time.monotonic() - self.audit_cache_time < MOVE_AUDIT_CACHE_SECONDS:
                 return self.audit_cache
             records: list[MoveAuditRecord] = []
-            async for entry in guild.audit_logs(limit=12, action=discord.AuditLogAction.member_move):
+            async for entry in guild.audit_logs(limit=20, action=discord.AuditLogAction.member_move):
                 extra = getattr(entry, "extra", None)
                 dest = getattr(getattr(extra, "channel", None), "id", None)
                 actor = getattr(entry, "user", None)
                 actor_id = getattr(entry, "user_id", None) or getattr(actor, "id", None)
-                actor_name = getattr(actor, "display_name", None) or getattr(actor, "name", None)
-                if not (isinstance(dest, int) and isinstance(actor_id, int) and isinstance(actor_name, str)):
+                if not isinstance(dest, int) or not isinstance(actor_id, int):
+                    LOG.debug("Skipping incomplete MEMBER_MOVE audit entry: missing channel or actor ID.")
                     continue
+                # Preserve the count even if the actor is not in the local
+                # cache. Fetch missing names only for the current destination.
+                actor_name = await self.resolve_audit_actor_name(guild, actor_id, actor, allow_fetch=False)
                 target_id = getattr(getattr(entry, "target", None), "id", None)
                 try:
                     count = int(getattr(extra, "count", 0))
@@ -299,7 +322,7 @@ class VoiceAnnouncer(discord.Client):
                 records.append(MoveAuditRecord(
                     entry_id=entry.id,
                     actor_id=actor_id,
-                    actor_name=spoken_name(actor_name),
+                    actor_name=spoken_name(actor_name) if actor_name else "",
                     destination_id=dest,
                     count=count,
                     created_at=entry.created_at,
@@ -307,7 +330,36 @@ class VoiceAnnouncer(discord.Client):
                 ))
             self.audit_cache = records
             self.audit_cache_time = time.monotonic()
+            self.move_matcher.observe_audits(records, datetime.now(timezone.utc))
+            LOG.debug("Read %d MEMBER_MOVE audit entries from Discord.", len(records))
             return records
+
+    async def resolve_audit_actor_name(self, guild: discord.Guild, actor_id: int, actor: object,
+                                       *, allow_fetch: bool = True) -> str | None:
+        """AuditLogEntry.user may be None even when Discord provides user_id."""
+        # A member's server nickname is preferable to the global username.
+        get_member = getattr(guild, "get_member", None)
+        member = get_member(actor_id) if callable(get_member) else None
+        if member is not None:
+            name = getattr(member, "display_name", None) or getattr(member, "name", None)
+            if name:
+                return name
+        name = getattr(actor, "display_name", None) or getattr(actor, "name", None)
+        if name:
+            return name
+        get_user = getattr(self, "get_user", None)
+        user = get_user(actor_id) if callable(get_user) else None
+        name = getattr(user, "display_name", None) or getattr(user, "name", None)
+        if name:
+            return name
+        fetch_user = getattr(self, "fetch_user", None)
+        if allow_fetch and callable(fetch_user):
+            try:
+                user = await asyncio.wait_for(fetch_user(actor_id), timeout=2.0)
+                return getattr(user, "display_name", None) or getattr(user, "name", None)
+            except (discord.HTTPException, asyncio.TimeoutError):
+                LOG.debug("Could not resolve member move executor name via Discord REST.")
+        return None
 
     async def identify_mover(self, guild: discord.Guild, move: VoiceSwitch) -> str | None:
         """Best effort only; when uncertain, keep 'switched to channel X'."""
@@ -321,25 +373,59 @@ class VoiceAnnouncer(discord.Client):
             return None
 
         await asyncio.sleep(MOVE_AUDIT_FIRST_CHECK_SECONDS)
-        for attempt in range(2):
+        last_records: list[MoveAuditRecord] = []
+        for attempt in range(MOVE_AUDIT_MAX_ATTEMPTS):
             try:
                 records = await asyncio.wait_for(
                     self.read_recent_move_audits(guild), timeout=MOVE_AUDIT_REQUEST_TIMEOUT_SECONDS
                 )
+            except discord.Forbidden:
+                LOG.warning("Move audit request denied (403). Grant View Audit Log to the leave bot on the server.")
+                return None
             except (discord.HTTPException, asyncio.TimeoutError):
                 LOG.warning("Could not read move audit entries; using generic switch announcement.")
                 return None
             except Exception:
-                # Audit log parsing failures must never suppress ordinary voice
-                # announcements. Cancellation still propagates normally.
                 LOG.exception("Unexpected audit log error; using generic switch announcement.")
                 return None
+            # Discord sometimes sends the executor ID but not a User object.
+            # Fetch at most two relevant missing actor names per attempt, not
+            # every audit-log user in the server.
+            missing_actors = [r for r in records if r.destination_id == move.destination_id and not r.actor_name]
+            if missing_actors:
+                resolved: dict[int, str] = {}
+                for candidate in missing_actors[:2]:
+                    if candidate.actor_id in resolved:
+                        continue
+                    resolved_name = await self.resolve_audit_actor_name(
+                        guild, candidate.actor_id, None, allow_fetch=True
+                    )
+                    if resolved_name:
+                        resolved[candidate.actor_id] = spoken_name(resolved_name)
+                if resolved:
+                    records = [
+                        replace(r, actor_name=resolved[r.actor_id])
+                        if not r.actor_name and r.actor_id in resolved else r
+                        for r in records
+                    ]
+            last_records = records
             record = self.move_matcher.match(move, records)
             if record is not None:
-                self.move_matcher.consume(record.entry_id)
+                self.move_matcher.consume(record.entry_id, record.count)
+                LOG.info("Moderator move matched via audit entry %s (destination channel ID %s, count %s).",
+                         record.entry_id, move.destination_id, record.count)
                 return record.actor_name
-            if attempt == 0:
+            if attempt + 1 < MOVE_AUDIT_MAX_ATTEMPTS:
                 await asyncio.sleep(MOVE_AUDIT_RETRY_SECONDS)
+        destination_records = [r for r in last_records if r.destination_id == move.destination_id]
+        LOG.info(
+            "Moderator move not identified for destination channel ID %s: %d audit entries read, "
+            "%d for this destination (counts=%s; previously seen=%s). "
+            "Missing, delayed, aggregated without baseline or ambiguous; using normal switch announcement.",
+            move.destination_id, len(last_records), len(destination_records),
+            [r.count for r in destination_records],
+            [move.baseline_counts.get(r.entry_id) for r in destination_records],
+        )
         return None
 
     async def on_voice_state_update(
